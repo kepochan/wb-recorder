@@ -45,6 +45,13 @@ public final class CoreAudioCapture: AudioCapture {
     public private(set) var isDeviceWatchArmed = false
     /// Populated by `stop()`, once the IO proc can no longer be running.
     public private(set) var diagnostics: CaptureDiagnostics?
+    /// Where the live assistant reads the signal from. Set it before `start()`;
+    /// nil, the default, means no assistant and leaves the capture exactly as
+    /// it was. The ring only ever receives copies, so it cannot affect the file.
+    public var liveTap: LiveAudioRing?
+    /// True when the current capture feeds `liveTap`. A ring built for another
+    /// sample rate is left unfed rather than handed audio it would mislabel.
+    public private(set) var isLiveTapActive = false
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
@@ -114,10 +121,17 @@ public final class CoreAudioCapture: AudioCapture {
             self.stats = stats
             outputURL = url
 
+            // Captured by value: the IO block must not reach back into self,
+            // and changing `liveTap` mid-capture must not race the IO thread.
+            let liveTap = liveTap?.sampleRate == rate ? liveTap : nil
+            isLiveTapActive = liveTap != nil
+            let hasSystemTap = isSystemAudioAvailable
+
             var procID: AudioDeviceIOProcID?
             let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) {
                 _, inputData, _, _, _ in
-                CoreAudioCapture.mix(inputData, writer: writer, stats: stats)
+                CoreAudioCapture.mix(inputData, writer: writer, stats: stats,
+                                     liveTap: liveTap, hasSystemTap: hasSystemTap)
             }
             guard status == noErr, let procID else {
                 throw CaptureError.aggregateDeviceFailed(status == noErr ? kAudio_ParamError : status)
@@ -158,6 +172,18 @@ public final class CoreAudioCapture: AudioCapture {
         return url
     }
 
+    /// Seconds of audio the live ring holds: how far the assistant may fall
+    /// behind before frames are dropped.
+    public static let liveTapSeconds: Double = 60
+
+    /// A ring sized for `liveTapSeconds` at the default input device's rate,
+    /// which is the rate the aggregate device runs at since the microphone is
+    /// its clock. Nil when there is no input device.
+    public static func makeLiveTap() -> LiveAudioRing? {
+        guard let rate = defaultInputSampleRate() else { return nil }
+        return LiveAudioRing(seconds: liveTapSeconds, sampleRate: rate)
+    }
+
     /// Releases every CoreAudio object and closes the file, in the only order
     /// that is safe: the IO proc first, so nothing can touch the writer after.
     /// Returns the reason the recording must be rejected, or nil when it is
@@ -190,6 +216,7 @@ public final class CoreAudioCapture: AudioCapture {
         stats = nil
         outputURL = nil
         sampleRate = 0
+        isLiveTapActive = false
 
         if let writeError {
             return .writeFailed(reason: String(describing: writeError), partialFile: partialFile)
@@ -228,15 +255,21 @@ public final class CoreAudioCapture: AudioCapture {
     // MARK: - Mixing
 
     /// Sums every input channel of every buffer into one mono stream. The
-    /// aggregate exposes the microphone buffers first, then the tap's — but
-    /// nothing here depends on that order, every buffer is simply summed in.
+    /// aggregate exposes the microphone buffers first, then the tap's. The mix
+    /// itself does not depend on that order, every buffer is simply summed in.
     ///
     /// Runs on the real-time IO thread: it allocates nothing, never blocks, and
     /// fills a buffer the writer allocated up front. When the encoder has
     /// fallen behind, the cycle is dropped and counted instead of queued.
+    ///
+    /// When `liveTap` is set, the finished mix and the peak of each source are
+    /// copied into it. Telling the sources apart does rely on the order: with a
+    /// system tap the last buffer is the tap and every other one a microphone.
     private static func mix(_ inputData: UnsafePointer<AudioBufferList>,
                             writer: AudioFileWriter,
-                            stats: CaptureStats) {
+                            stats: CaptureStats,
+                            liveTap: LiveAudioRing?,
+                            hasSystemTap: Bool) {
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputData))
 
         // Every stream of one device carries the same number of frames; take
@@ -260,6 +293,11 @@ public final class CoreAudioCapture: AudioCapture {
         let accepted = writer.withNextBuffer(frameCount: AVAudioFrameCount(frameCount)) { destination in
             destination.update(repeating: 0, count: frameCount)
 
+            // Without a tap every buffer is a microphone.
+            let systemIndex = hasSystemTap && buffers.count > 1 ? buffers.count - 1 : -1
+            var micPeak: Float = 0
+            var systemPeak: Float = 0
+
             for index in 0..<buffers.count {
                 let buffer = buffers[index]
                 guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
@@ -279,12 +317,22 @@ public final class CoreAudioCapture: AudioCapture {
                 if index < sourceCount {
                     stats.sourcePeaks[index] = max(stats.sourcePeaks[index], peak)
                 }
+                if index == systemIndex {
+                    systemPeak = peak
+                } else {
+                    micPeak = max(micPeak, peak)
+                }
             }
 
             // Two sources summed can clip; clamp instead of distorting.
             for frame in 0..<frameCount {
                 destination[frame] = max(-1, min(1, destination[frame]))
             }
+
+            // After the clamp, so the assistant hears exactly what is recorded.
+            // A full or busy ring drops its copy; the recording is untouched.
+            liveTap?.write(mixed: destination, frames: frameCount,
+                           micPeak: micPeak, systemPeak: systemPeak)
         }
 
         if accepted {
@@ -340,7 +388,7 @@ public final class CoreAudioCapture: AudioCapture {
         return id
     }
 
-    private static func defaultInputDeviceUID() -> String? {
+    private static func defaultInputDeviceID() -> AudioObjectID? {
         var deviceID = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var address = AudioObjectPropertyAddress(
@@ -350,6 +398,11 @@ public final class CoreAudioCapture: AudioCapture {
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
                                          &address, 0, nil, &size, &deviceID) == noErr,
               deviceID != AudioObjectID(kAudioObjectUnknown) else { return nil }
+        return deviceID
+    }
+
+    private static func defaultInputDeviceUID() -> String? {
+        guard let deviceID = defaultInputDeviceID() else { return nil }
 
         // CoreAudio hands back a +1 CFString here, so it has to be taken as an
         // Unmanaged reference to avoid leaking it.
@@ -362,6 +415,11 @@ public final class CoreAudioCapture: AudioCapture {
         guard AudioObjectGetPropertyData(deviceID, &uidAddress, 0, nil, &uidSize, &uid) == noErr,
               let uid else { return nil }
         return uid.takeRetainedValue() as String
+    }
+
+    private static func defaultInputSampleRate() -> Double? {
+        guard let deviceID = defaultInputDeviceID() else { return nil }
+        return nominalSampleRate(of: deviceID)
     }
 
     private static func nominalSampleRate(of device: AudioObjectID) -> Double {
