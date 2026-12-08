@@ -80,9 +80,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private var pendingRing: LiveAudioRing?
     private var unavailableReason: String?
     private var live: Live?
-    /// The last worker, stopped but possibly not reaped yet; the next one
-    /// waits for it (`start(ring:llm:startedAt:)`).
-    private var stoppingTranscriber: VoxtralTranscriber?
+    /// Workers stopped but possibly not reaped yet; the next one waits for
+    /// all of them (`start(ring:llm:startedAt:)`).
+    private let stoppingTranscribers = StoppingWorkers<VoxtralTranscriber> { $0.isWorkerAlive }
 
     init(preferences: Preferences, whiteboardKeychain: KeychainStore, capture: CoreAudioCapture) {
         self.preferences = preferences
@@ -258,16 +258,17 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
         // One model in memory at a time: the last meeting's worker was
         // stopped hard, but a new one must not load until it is gone.
-        guard let previous = stoppingTranscriber, previous.isWorkerAlive else {
+        guard stoppingTranscribers.anyAlive else {
             launch(live)
             return
         }
+        let stopping = stoppingTranscribers
         live.tasks.append(Task { [weak self, weak live] in
-            for _ in 0..<50 where previous.isWorkerAlive {
+            for _ in 0..<50 where stopping.anyAlive {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
             guard let self, let live, self.live === live else { return }
-            if previous.isWorkerAlive {
+            if stopping.anyAlive {
                 self.fail(live, detail: "The last meeting's speech worker is still stopping.")
             } else {
                 self.launch(live)
@@ -276,7 +277,6 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     }
 
     private func launch(_ live: Live) {
-        stoppingTranscriber = nil
         do {
             try live.transcriber.start(ring: live.ring)
         } catch {
@@ -416,7 +416,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         live.tasks.forEach { $0.cancel() }
         live.tasks.removeAll()
         live.transcriber.stop(grace: 0)
-        stoppingTranscriber = live.transcriber
+        // Kept only while its worker runs: one that never started (stopped
+        // while waiting) is dropped and hides nothing.
+        stoppingTranscribers.add(live.transcriber)
         live.llm.stop()
     }
 
