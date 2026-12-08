@@ -17,7 +17,7 @@ let package = Package(
             name: "RecorderCoreTests",
             dependencies: ["RecorderCore"],
             path: "Tests/RecorderCoreTests",
-            resources: [.copy("Fixtures/fake_worker.sh")],
+            resources: [.copy("Fixtures/fake_worker.sh"), .copy("Fixtures/fake_claude.sh")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
