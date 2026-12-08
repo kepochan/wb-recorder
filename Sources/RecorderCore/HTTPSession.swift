@@ -36,7 +36,7 @@ extension HTTPSession {
 
 extension URLSession: HTTPSession {
     public func chunks(for request: URLRequest) async throws -> (AsyncThrowingStream<Data, Error>, URLResponse) {
-        let (bytes, response) = try await self.bytes(for: request)
+        let (bytes, response) = try await self.bytes(for: request, delegate: HostBoundRedirect.Delegate())
         let stream = AsyncThrowingStream<Data, Error> { continuation in
             let task = Task {
                 do {

@@ -30,6 +30,7 @@ private struct Fixture {
     let bundle: URL
     let server = ModelServer()
     let commands = CommandLog()
+    let failSync = FailFlag()
 
     init() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("installer-\(UUID().uuidString)")
@@ -53,13 +54,23 @@ private struct Fixture {
 
     func installer() -> AssistantInstaller {
         let log = commands
+        let failSync = self.failSync
         return AssistantInstaller(
             baseURL: URL(string: "https://api.example.com/v1")!, apiKey: "key-123", root: root,
             session: server, bundledAssistant: bundle,
-            runner: { exe, args, env in log.record(exe, args, env) })
+            runner: { exe, args, env in
+                log.record(exe, args, env)
+                if failSync.value { throw AssistantInstallError.commandFailed("boom") }
+            })
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+}
+
+private final class FailFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { get { lock.withLock { flag } } set { lock.withLock { flag = newValue } } }
 }
 
 private final class CommandLog: @unchecked Sendable {
@@ -141,6 +152,70 @@ private final class CommandLog: @unchecked Sendable {
         let f = try Fixture(); defer { f.cleanup() }
         f.server.manifest = Data(#"{"version":"v1","files":[{"path":"../evil","url":"https://api.example.com/files/evil","size":1,"sha256":"00"}]}"#.utf8)
         await #expect(throws: AssistantInstallError.unsafePath("../evil")) {
+            try await f.installer().install { _ in }
+        }
+    }
+
+    @Test func aFailedUpdateDoesNotStayMarkedInstalled() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.publish(version: "v1", files: ["model.safetensors": "old"])
+        let installer = f.installer()
+        try await installer.install { _ in }
+
+        f.publish(version: "v2", files: ["model.safetensors": "new"])
+        f.server.bodies["model.safetensors"] = Data("tampered".utf8)
+        await #expect(throws: AssistantInstallError.self) { try await installer.install { _ in } }
+        #expect(!installer.isInstalled)
+    }
+
+    @Test func leftoverPartialDownloadsAreRemovedAtStart() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
+        let stale = f.root.appendingPathComponent(".download-DEAD")
+        try Data("partial".utf8).write(to: stale)
+        f.publish(version: "v1", files: ["a.json": "{}"])
+        try await f.installer().install { _ in }
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
+
+    @Test func retryAfterFailedPythonSetupDoesNotRedownload() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.publish(version: "v1", files: ["model.safetensors": "weights"])
+        f.failSync.value = true
+        await #expect(throws: AssistantInstallError.self) { try await f.installer().install { _ in } }
+        #expect(f.server.fileRequests.count == 1)
+
+        f.failSync.value = false
+        let installer = f.installer()
+        try await installer.install { _ in }
+        #expect(f.server.fileRequests.count == 1)
+        #expect(installer.isInstalled)
+    }
+
+    @Test func aCommandWithHugeOutputDoesNotBlock() async throws {
+        let sh = URL(fileURLWithPath: "/bin/sh")
+        try await AssistantInstaller.runProcess(sh, ["-c", "head -c 300000 /dev/zero | tr '\\0' x"], [:])
+        await #expect(throws: AssistantInstallError.self) {
+            try await AssistantInstaller.runProcess(sh, ["-c", "head -c 300000 /dev/zero | tr '\\0' x; exit 3"], [:])
+        }
+    }
+
+    @Test func theKeyIsDroppedOnACrossHostRedirectOnly() {
+        var original = URLRequest(url: URL(string: "https://api.example.com/f")!)
+        original.setValue("key", forHTTPHeaderField: "X-API-Key")
+        var sameHost = URLRequest(url: URL(string: "https://api.example.com/g")!)
+        sameHost.setValue("key", forHTTPHeaderField: "X-API-Key")
+        var otherHost = URLRequest(url: URL(string: "https://storage.example.net/g")!)
+        otherHost.setValue("key", forHTTPHeaderField: "X-API-Key")
+
+        #expect(HostBoundRedirect.request(otherHost, redirectedFrom: original.url!).value(forHTTPHeaderField: "X-API-Key") == nil)
+        #expect(HostBoundRedirect.request(sameHost, redirectedFrom: original.url!).value(forHTTPHeaderField: "X-API-Key") == "key")
+    }
+
+    @Test func nonHTTPSURLsAreRefused() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.server.manifest = Data(#"{"version":"v1","files":[{"path":"a","url":"file:///etc/passwd","size":1,"sha256":"00"}]}"#.utf8)
+        await #expect(throws: AssistantInstallError.insecureURL("file:///etc/passwd")) {
             try await f.installer().install { _ in }
         }
     }

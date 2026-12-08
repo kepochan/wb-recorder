@@ -29,6 +29,7 @@ public enum AssistantInstallError: Error, Equatable {
     case unsafePath(String)
     case bundledWorkerMissing(String)
     case commandFailed(String)
+    case insecureURL(String)
 }
 
 /// Runs an executable to completion; injected so tests never run `uv`.
@@ -90,15 +91,29 @@ public final class AssistantInstaller: @unchecked Sendable {
     /// `progress` is the fraction (0...1) of model bytes downloaded.
     public func install(progress: @escaping (Double) -> Void) async throws {
         let fm = FileManager.default
+        guard baseURL.scheme == "https" else { throw AssistantInstallError.insecureURL(baseURL.absoluteString) }
         let manifest = try await fetchManifest()
-        for file in manifest.files { try validate(file.path) }
+        for file in manifest.files {
+            try validate(file.path)
+            guard file.url.scheme == "https" else { throw AssistantInstallError.insecureURL(file.url.absoluteString) }
+        }
         try fm.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
+        removePartialDownloads()
 
         let previous = installed()
         if previous?.version != manifest.version {
+            // From here the model directory mixes versions until the end; a failure or
+            // quit must not leave it marked as installed.
+            try? fm.removeItem(at: installedFile)
             let total = max(manifest.files.reduce(0) { $0 + $1.size }, 1)
             var done: Int64 = 0
             for file in manifest.files {
+                // A retry after a late failure (uv) must not refetch gigabytes already verified.
+                if let onDisk = verifiedSize(of: file) {
+                    done += onDisk
+                    progress(min(Double(done) / Double(total), 1))
+                    continue
+                }
                 try await download(file) { delta in
                     done += delta
                     progress(min(Double(done) / Double(total), 1))
@@ -188,6 +203,26 @@ public final class AssistantInstaller: @unchecked Sendable {
         }
     }
 
+    /// Leftovers of an interrupted download (up to GBs); removed by exact name, one by one.
+    private func removePartialDownloads() {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix(".download-") {
+            try? fm.removeItem(at: root.appendingPathComponent(name))
+        }
+    }
+
+    /// The file's size when what is on disk already matches the manifest's size and checksum.
+    private func verifiedSize(of file: AssistantManifest.File) -> Int64? {
+        let url = modelDirectory.appendingPathComponent(file.path)
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64,
+              size == file.size, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return digest == file.sha256.lowercased() ? size : nil
+    }
+
     private func copyWorker() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: workerDirectory, withIntermediateDirectories: true)
@@ -211,25 +246,75 @@ public final class AssistantInstaller: @unchecked Sendable {
         try await run(uv, ["sync", "--project", workerDirectory.path], environment)
     }
 
+    /// Output is drained while the process runs (a pipe holds ~64 KB, then the child blocks) and
+    /// only the tail is kept for the error message. Cancelling the task terminates the process.
     @Sendable
     public static func runProcess(_ executable: URL, _ arguments: [String], _ environment: [String: String]) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
-            let pipe = Pipe()
-            process.standardError = pipe
-            process.standardOutput = pipe
-            process.terminationHandler = { finished in
-                if finished.terminationStatus == 0 {
-                    continuation.resume()
-                } else {
-                    let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                    continuation.resume(throwing: AssistantInstallError.commandFailed(String(output.suffix(2000))))
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        let pipe = Pipe()
+        process.standardError = pipe
+        process.standardOutput = pipe
+        let tail = OutputTail(limit: 4000)
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil } else { tail.append(data) }
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                process.terminationHandler = { finished in
+                    // Let the handler consume what is left before reporting.
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    tail.append(pipe.fileHandleForReading.readDataToEndOfFile())
+                    if finished.terminationStatus == 0 {
+                        continuation.resume()
+                    } else {
+                        continuation.resume(throwing: AssistantInstallError.commandFailed(tail.text))
+                    }
+                }
+                do { try process.run() } catch {
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    continuation.resume(throwing: error)
                 }
             }
-            do { try process.run() } catch { continuation.resume(throwing: error) }
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+}
+
+private final class OutputTail: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private let limit: Int
+    init(limit: Int) { self.limit = limit }
+    func append(_ more: Data) {
+        lock.withLock {
+            data.append(more)
+            if data.count > limit { data = data.suffix(limit) }
+        }
+    }
+    var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
+}
+
+/// Redirect policy for authenticated downloads.
+enum HostBoundRedirect {
+    /// URLSession keeps custom headers across redirects; the API key must not
+    /// follow a redirect to another host (typically signed object storage).
+    static func request(_ next: URLRequest, redirectedFrom original: URL) -> URLRequest {
+        guard next.url?.host != original.host else { return next }
+        var stripped = next
+        stripped.setValue(nil, forHTTPHeaderField: "X-API-Key")
+        return stripped
+    }
+
+    final class Delegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            guard let from = task.originalRequest?.url else { return completionHandler(request) }
+            completionHandler(HostBoundRedirect.request(request, redirectedFrom: from))
         }
     }
 }
