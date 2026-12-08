@@ -30,10 +30,41 @@ private final class Spans: @unchecked Sendable {
 
     @Test func consecutiveSameSpeakerTextIsOnePassage() {
         let t = make { _, to in to < 3 ? .them : .me }
-        t.append(d(2.0, "a"))
-        t.append(d(2.5, "b"))
-        t.append(d(5.0, "c"))
-        #expect(t.rendered() == "[eux] a b\n[moi] c")
+        t.append(d(2.0, " Accélérate"))
+        t.append(d(2.2, "ur"))
+        t.append(d(2.4, " incub"))
+        t.append(d(2.6, "ateur"))
+        t.append(d(5.0, " c"))
+        #expect(t.rendered() == "[eux] Accélérateur incubateur\n[moi] c")
+    }
+
+    @Test func japaneseFragmentsAreNotSpaced() {
+        let t = make { _, _ in .them }
+        t.append(d(2.0, "こん"))
+        t.append(d(2.5, "にちは"))
+        #expect(t.rendered() == "[eux] こんにちは")
+    }
+
+    @Test func whitespaceOnlyDeltaExtendsButNeverOpens() {
+        let t = make { _, to in to < 5 ? .them : .me }
+        t.append(d(2.0, " "))
+        #expect(t.rendered() == "")
+        t.append(d(2.1, "a"))
+        t.append(d(2.2, " "))
+        t.append(d(2.3, "b"))
+        #expect(t.rendered() == "[eux] a b")
+        t.append(d(9.0, " "))
+        #expect(t.rendered() == "[eux] a b")
+    }
+
+    @Test func cursorSurvivesACombiningMarkFragment() {
+        let t = make { _, _ in .them }
+        t.append(d(2.0, "e"))
+        let first = t.renderedSince(0)
+        t.append(d(2.2, "\u{301}"))
+        let second = t.renderedSince(first.cursor)
+        #expect(second.text == "\u{301}")
+        #expect(first.text + second.text == t.rendered())
     }
 
     @Test func unlabelledTextHasNoTag() {
@@ -70,10 +101,10 @@ private final class Spans: @unchecked Sendable {
         t.append(d(2.0, "a"))
         let first = t.renderedSince(0)
         #expect(first.text == "[eux] a")
-        t.append(d(2.5, "b"))   // open passage grows
+        t.append(d(2.5, " b"))   // open passage grows
         let second = t.renderedSince(first.cursor)
         #expect(second.text == " b")
-        t.append(d(9.0, "c"))   // new passage
+        t.append(d(9.0, " c"))   // new passage
         let third = t.renderedSince(second.cursor)
         #expect(third.text == "\n[moi] c")
         #expect(first.text + second.text + third.text == t.rendered())
@@ -85,8 +116,8 @@ private final class Spans: @unchecked Sendable {
         #expect(t.lastThemPassage() == nil)
         t.append(d(2.0, "first"))
         t.append(d(8.0, "mine"))
-        t.append(d(14.0, "second"))
-        t.append(d(14.5, "part"))
+        t.append(d(14.0, " second"))
+        t.append(d(14.5, " part"))
         #expect(t.lastThemPassage() == "second part")
     }
 }

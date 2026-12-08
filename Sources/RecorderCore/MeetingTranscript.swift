@@ -37,16 +37,16 @@ public final class MeetingTranscript {
 
     /// `delay`: the model emits text about this long after the words were spoken,
     /// so the labeler is asked about the shifted span, not the emission time.
+    /// `labeler` runs under the transcript's lock and must not call back into it.
     public init(delay: TimeInterval = 1.2, labeler: @escaping (TimeInterval, TimeInterval) -> Speaker?) {
         self.delay = delay
         self.labeler = labeler
     }
 
     public func append(_ delta: TranscriptDelta) {
-        // Deltas are whitespace-trimmed and joined with one space; a delta that
-        // is only whitespace carries nothing to label.
-        let piece = delta.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !piece.isEmpty else { return }
+        // Fragments are kept verbatim: the producer emits sub-word pieces that
+        // carry their own spacing (" incub" + "ateur"), and CJK has none.
+        guard !delta.text.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
 
         let shifted = max(0, delta.audioTime - delay)
@@ -57,12 +57,21 @@ public final class MeetingTranscript {
         if let last = passages.last,
            last.speaker == speaker,
            delta.audioTime - last.lastRawTime <= Self.passageGap {
-            passages[passages.count - 1].text += " " + piece
+            passages[passages.count - 1].text += delta.text
             passages[passages.count - 1].lastRawTime = delta.audioTime
+            segments.append(Segment(passage: passages.count - 1, end: shifted, text: delta.text))
         } else {
-            passages.append(Passage(speaker: speaker, text: piece, lastRawTime: delta.audioTime))
+            // The "[tag] " prefix supplies the spacing, so a new passage must not
+            // start with whitespace; whitespace alone opens nothing.
+            let opening = Self.stripLeadingWhitespace(delta.text)
+            guard !opening.isEmpty else { return }
+            passages.append(Passage(speaker: speaker, text: opening, lastRawTime: delta.audioTime))
+            segments.append(Segment(passage: passages.count - 1, end: shifted, text: opening))
         }
-        segments.append(Segment(passage: passages.count - 1, end: shifted, text: piece))
+    }
+
+    private static func stripLeadingWhitespace(_ s: String) -> String {
+        String(s.drop(while: { $0.isWhitespace }))
     }
 
     public func rendered() -> String {
@@ -74,13 +83,14 @@ public final class MeetingTranscript {
     /// append-only (a passage only grows at its end, new passages are added
     /// after a "\n"), so the suffix past the cursor is exactly the new text:
     /// a grown open passage yields just its new words, nothing lost or repeated.
-    /// Start with cursor 0; the returned text may begin with " " or "\n".
+    /// The cursor counts UTF-16 units. Start with cursor 0; the returned text may begin with " " or "\n".
     public func renderedSince(_ cursor: Int) -> (text: String, cursor: Int) {
         lock.lock(); defer { lock.unlock() }
-        let all = renderedLocked()
-        let total = all.count
-        let start = min(max(0, cursor), total)
-        return (String(all.dropFirst(start)), total)
+        // UTF-16 units, not Characters: a fragment may start with a combining
+        // mark that merges with the previous Character and would shift the count.
+        let all = Array(renderedLocked().utf16)
+        let start = min(max(0, cursor), all.count)
+        return (String(decoding: all[start...], as: UTF16.self), all.count)
     }
 
     /// Passages made of the words spoken in [from, to] (audio time, after the
@@ -90,12 +100,17 @@ public final class MeetingTranscript {
         var lines: [(Int, String)] = []
         for seg in segments where seg.end >= from && seg.end <= to {
             if let i = lines.indices.last, lines[i].0 == seg.passage {
-                lines[i].1 += " " + seg.text
+                lines[i].1 += seg.text
             } else {
                 lines.append((seg.passage, seg.text))
             }
         }
-        return lines.map { line(passages[$0.0].speaker, $0.1) }.joined(separator: "\n")
+        // A range may start mid-passage, so each line's leading space is dropped.
+        return lines
+            .map { ($0.0, Self.stripLeadingWhitespace($0.1)) }
+            .filter { !$0.1.isEmpty }
+            .map { line(passages[$0.0].speaker, $0.1) }
+            .joined(separator: "\n")
     }
 
     public func lastMinute(now: TimeInterval) -> String {
