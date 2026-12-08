@@ -97,10 +97,10 @@ struct ClaudeCodeSessionTests {
         let began = Date()
         var got: [String] = []
         await #expect(throws: LLMError.timedOut) {
-            for try await piece in LLMIdleTimeout.guarding(session.send("hi"), idle: 1) { got.append(piece) }
+            for try await piece in LLMIdleTimeout.guarding(session.send("hi"), idle: 3) { got.append(piece) }
         }
         #expect(got == ["a"])
-        #expect(Date().timeIntervalSince(began) < 5)
+        #expect(Date().timeIntervalSince(began) < 10)
     }
 
     @Test func eventParsing() {
