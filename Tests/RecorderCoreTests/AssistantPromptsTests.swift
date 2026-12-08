@@ -1,0 +1,42 @@
+import Foundation
+import Testing
+@testable import RecorderCore
+
+@Test func systemPromptExplainsTheTagsAndTheThreeActions() {
+    let system = AssistantPrompts.system(analysisLanguage: "ja")
+    #expect(system.contains("[moi]"))
+    #expect(system.contains("[eux]"))
+    #expect(system.contains("no tools"))
+    #expect(system.contains("Japanese"))
+    #expect(system.contains("accumulates"))
+    #expect(AssistantPrompts.system(analysisLanguage: "fr").contains("French"))
+    #expect(AssistantPrompts.system(analysisLanguage: "en").contains("English"))
+}
+
+@Test func promptRequestSaysTheUserMayNotBeAddressingYou() {
+    let request = AssistantPrompts.request(.prompt(spoken: "[moi] what do you think?"), newTranscript: "[eux] hello")
+    #expect(request.contains("[moi] what do you think?"))
+    #expect(request.contains("may not be addressing you"))
+    #expect(request.hasPrefix("New transcript since the last request:"))
+}
+
+@Test func panicAsksForOneSentenceInTheSpokenLanguage() {
+    let request = AssistantPrompts.request(.panic(lastMinute: "[eux] bonjour"), newTranscript: "[eux] bonjour")
+    #expect(request.contains("exactly ONE sentence"))
+    #expect(request.contains("language being spoken"))
+}
+
+@Test func analyzeIncludesTheirPassage() {
+    let request = AssistantPrompts.request(.analyze(theirPassage: "[eux] we should ship Friday"), newTranscript: "x")
+    #expect(request.contains("[eux] we should ship Friday"))
+}
+
+@Test func emptyTranscriptStillBuildsEveryRequest() {
+    let actions: [AssistantAction] = [.prompt(spoken: ""), .panic(lastMinute: ""), .analyze(theirPassage: "")]
+    for action in actions {
+        let request = AssistantPrompts.request(action, newTranscript: "  \n")
+        #expect(!request.isEmpty)
+        #expect(!request.contains("Transcript so far:"))
+        #expect(!request.contains("New transcript since the last request:"))
+    }
+}
