@@ -98,4 +98,21 @@ import Testing
         words.append(TranscriptDelta(audioTime: 1.5, text: " two"))
         #expect(session.takeNewTranscript() == " two")
     }
+
+    @Test func aFailedTurnGivesItsTranscriptBackForTheNextRequest() {
+        let words = transcript(.them)
+        let session = AssistantSession(transcript: words, now: { 0 })
+        words.append(TranscriptDelta(audioTime: 1, text: "one"))
+        _ = session.takeNewTranscript()
+        let before = session.transcriptCursor
+        words.append(TranscriptDelta(audioTime: 1.5, text: " two"))
+        #expect(session.takeNewTranscript() == " two")
+        // That answer failed: the LLM never kept " two".
+        session.rewindTranscript(to: before)
+        #expect(session.takeNewTranscript() == " two")
+        // A fresh LLM session knows nothing: everything again.
+        session.rewindTranscript(to: 0)
+        #expect(session.takeNewTranscript() == "[eux] one two")
+    }
 }
+

@@ -82,10 +82,54 @@ public final class AssistantInstaller: @unchecked Sendable {
 
     public var isInstalled: Bool { installed() != nil }
 
+    /// The same check from the files alone: no API key (so no Keychain read)
+    /// and no network, cheap enough for the main thread before a capture.
+    public static func isInstalled(root: URL = defaultRoot) -> Bool {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("installed.json")) else { return false }
+        return (try? JSONDecoder().decode(Installed.self, from: data)) != nil
+    }
+
     private func installed() -> Installed? {
         guard let data = try? Data(contentsOf: installedFile),
               let value = try? JSONDecoder().decode(Installed.self, from: data) else { return nil }
         return value
+    }
+
+    /// Files whose change means the Python environment must be synced again.
+    static let environmentFiles: Set<String> = ["pyproject.toml", "uv.lock"]
+    /// Present from the moment the environment files change until a `uv sync`
+    /// of them succeeds, so a failed or interrupted sync is retried.
+    private var syncNeededMarker: URL { workerDirectory.appendingPathComponent(".needs-sync") }
+
+    /// Brings the installed worker up to this app's bundled copy, without the
+    /// network: an app update can change the worker while the model stays.
+    /// Only files that differ are copied. Returns whether the Python
+    /// environment must be synced (`syncWorkerEnvironment()`) before the
+    /// worker runs: the dependencies changed, now or at an earlier refresh
+    /// whose sync never completed.
+    @discardableResult
+    public func refreshWorker() throws -> Bool {
+        let fm = FileManager.default
+        try fm.createDirectory(at: workerDirectory, withIntermediateDirectories: true)
+        for name in Self.workerFiles {
+            let source = bundledAssistant.appendingPathComponent(name)
+            guard let bundled = try? Data(contentsOf: source) else { throw AssistantInstallError.bundledWorkerMissing(name) }
+            let destination = workerDirectory.appendingPathComponent(name)
+            if (try? Data(contentsOf: destination)) == bundled { continue }
+            // Marked before the copy: a crash in between still leaves the sync pending.
+            if Self.environmentFiles.contains(name) {
+                try Data().write(to: syncNeededMarker, options: .atomic)
+            }
+            try bundled.write(to: destination, options: .atomic)
+        }
+        return fm.fileExists(atPath: syncNeededMarker.path)
+    }
+
+    /// `uv sync` of the installed worker (may reach the network for new
+    /// packages). Clears the pending-sync mark once it succeeds.
+    public func syncWorkerEnvironment() async throws {
+        try await syncPython()
+        try? FileManager.default.removeItem(at: syncNeededMarker)
     }
 
     /// `progress` is the fraction (0...1) of model bytes downloaded.
@@ -129,7 +173,7 @@ public final class AssistantInstaller: @unchecked Sendable {
 
         // The bundled worker can change with an app update even when the model has not.
         try copyWorker()
-        try await syncPython()
+        try await syncWorkerEnvironment()
 
         // Written last: its presence means everything above completed.
         let record = Installed(version: manifest.version, files: manifest.files.map(\.path))

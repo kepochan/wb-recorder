@@ -36,6 +36,8 @@ struct ClaudeCodeSessionTests {
         let text = try await collect(session.send("x")).joined()
         #expect(text.contains("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --tools"))
         #expect(text.contains("--strict-mcp-config --setting-sources"))
+        // Meeting transcripts must not land in ~/.claude/projects (`claude --resume`).
+        #expect(text.contains("--no-session-persistence"))
         #expect(text.hasSuffix("--system-prompt be brief"))
     }
 
@@ -77,6 +79,28 @@ struct ClaudeCodeSessionTests {
         let first = session.send("one")
         await #expect(throws: LLMError.badResponse) { try await collect(session.send("two")) }
         #expect(try await collect(first) == ["a"])
+    }
+
+    @Test func theFlagsNeverPersistTheSession() {
+        #expect(ClaudeCodeSession.arguments(system: "s") == [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--include-partial-messages", "--tools", "",
+            "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+            "--system-prompt", "s",
+        ])
+    }
+
+    @Test func aStalledTurnTimesOutThroughTheIdleGuard() async throws {
+        let session = ClaudeCodeSession(executable: try fakeClaude("stall"))
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        let began = Date()
+        var got: [String] = []
+        await #expect(throws: LLMError.timedOut) {
+            for try await piece in LLMIdleTimeout.guarding(session.send("hi"), idle: 1) { got.append(piece) }
+        }
+        #expect(got == ["a"])
+        #expect(Date().timeIntervalSince(began) < 5)
     }
 
     @Test func eventParsing() {

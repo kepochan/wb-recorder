@@ -219,4 +219,72 @@ private final class CommandLog: @unchecked Sendable {
             try await f.installer().install { _ in }
         }
     }
+
+    // MARK: - Key-free checks and worker refresh (no network)
+
+    @Test func theInstalledCheckNeedsOnlyTheRoot() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        #expect(!AssistantInstaller.isInstalled(root: f.root))
+        f.publish(version: "v1", files: ["model.safetensors": "weights"])
+        try await f.installer().install { _ in }
+        #expect(AssistantInstaller.isInstalled(root: f.root))
+    }
+
+    @Test func anUnchangedBundleRefreshesNothing() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.publish(version: "v1", files: ["model.safetensors": "weights"])
+        let installer = f.installer()
+        try await installer.install { _ in }
+        let syncs = f.commands.all.count
+
+        #expect(try installer.refreshWorker() == false)
+        #expect(f.commands.all.count == syncs)
+        #expect(f.server.requests.count == 2)
+    }
+
+    @Test func aChangedWorkerScriptIsRecopiedWithoutSync() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.publish(version: "v1", files: ["model.safetensors": "weights"])
+        let installer = f.installer()
+        try await installer.install { _ in }
+
+        try Data("new worker".utf8).write(to: f.bundle.appendingPathComponent("voxtral_worker.py"))
+        try Data("new fixes".utf8).write(to: f.bundle.appendingPathComponent("memory_fixes.py"))
+        #expect(try installer.refreshWorker() == false)
+        #expect(try String(contentsOf: installer.workerDirectory.appendingPathComponent("voxtral_worker.py")) == "new worker")
+        #expect(try String(contentsOf: installer.workerDirectory.appendingPathComponent("memory_fixes.py")) == "new fixes")
+    }
+
+    @Test func aChangedLockNeedsASyncUntilOneSucceeds() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.publish(version: "v1", files: ["model.safetensors": "weights"])
+        let installer = f.installer()
+        try await installer.install { _ in }
+        let requests = f.server.requests.count
+
+        try Data("new lock".utf8).write(to: f.bundle.appendingPathComponent("uv.lock"))
+        #expect(try installer.refreshWorker() == true)
+        #expect(try String(contentsOf: installer.workerDirectory.appendingPathComponent("uv.lock")) == "new lock")
+        // The files now match, but the environment was never synced: still needed.
+        #expect(try installer.refreshWorker() == true)
+
+        f.failSync.value = true
+        await #expect(throws: AssistantInstallError.self) { try await installer.syncWorkerEnvironment() }
+        #expect(try installer.refreshWorker() == true)
+
+        f.failSync.value = false
+        try await installer.syncWorkerEnvironment()
+        #expect(try installer.refreshWorker() == false)
+        #expect(f.commands.all.last?.1 == ["sync", "--project", installer.workerDirectory.path])
+        #expect(f.server.requests.count == requests)
+    }
+
+    @Test func aChangedPyprojectNeedsASync() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        f.publish(version: "v1", files: ["model.safetensors": "weights"])
+        let installer = f.installer()
+        try await installer.install { _ in }
+        try Data("[project]".utf8).write(to: f.bundle.appendingPathComponent("pyproject.toml"))
+        #expect(try installer.refreshWorker() == true)
+    }
 }

@@ -50,10 +50,13 @@ public final class ClaudeCodeSession: LLMClient {
             .first { fm.isExecutableFile(atPath: $0.path) }
     }
 
+    /// `--no-session-persistence`: a meeting's transcript must not be saved
+    /// under ~/.claude/projects nor offered by `claude --resume`.
     static func arguments(system: String) -> [String] {
         ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
          "--verbose", "--include-partial-messages", "--tools", "",
-         "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system]
+         "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+         "--system-prompt", system]
     }
 
     public func start(system: String) async throws {

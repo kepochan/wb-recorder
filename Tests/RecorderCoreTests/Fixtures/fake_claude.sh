@@ -22,6 +22,12 @@ case "$mode" in
       echo '{"type":"result","is_error":false}'
     done
     ;;
+  stall)
+    # One delta, then never a result: a wedged turn.
+    read -r line
+    echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}'
+    cat > /dev/null
+    ;;
   die)
     read -r line
     exit 1

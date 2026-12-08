@@ -126,4 +126,14 @@ public final class AssistantSession {
         cursor = next
         return text
     }
+
+    /// Where the next `takeNewTranscript()` starts, to rewind to if the
+    /// request carrying it fails.
+    public var transcriptCursor: Int { cursor }
+
+    /// The LLM never kept what was sent since `cursor` (a failed answer), or
+    /// nothing at all (0, a fresh session): send it again with the next request.
+    public func rewindTranscript(to cursor: Int) {
+        self.cursor = min(max(0, cursor), self.cursor)
+    }
 }
