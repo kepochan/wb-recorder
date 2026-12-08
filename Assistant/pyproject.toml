@@ -1,0 +1,21 @@
+[project]
+name = "whiteboard-assistant"
+version = "0.1.0"
+description = "Live transcription worker for WhiteboardRecorder's assistant"
+requires-python = "==3.12.*"
+# Exact pins: memory_fixes.py patches mlx-audio internals measured on these
+# versions; any upgrade must re-run the 10-minute memory check.
+dependencies = [
+    "mlx-audio==0.6.8",
+    "mlx==0.32.5",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
