@@ -33,6 +33,9 @@ extension MenuBarController {
             } catch {
                 currentFileURL = partialFileURL(for: error)
             }
+            // Closes the worker's stdin and the claude process; both also
+            // exit on their own when the app goes, from the closed pipes.
+            assistant.recordingStopped()
         case .idle, .failed:
             // Capture already stopped; `currentFileURL` is the partial file the
             // capture-failure alert is holding.

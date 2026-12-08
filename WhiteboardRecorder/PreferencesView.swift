@@ -3,6 +3,8 @@ import SwiftUI
 struct PreferencesView: View {
     @ObservedObject var model: PreferencesModel
     let onClose: () -> Void
+    /// The window is sized to fit once; rows that come and go ask it again.
+    var onContentChange: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -46,6 +48,12 @@ struct PreferencesView: View {
                     Text(model.saveFolder.lastPathComponent).foregroundStyle(.secondary)
                     Button("Choose…") { model.chooseSaveFolder() }
                 }
+
+                Section {
+                    experimental
+                } header: {
+                    Text("Experimental").font(.headline).padding(.top, 8)
+                }
             }
 
             if let result = model.testResult {
@@ -77,5 +85,53 @@ struct PreferencesView: View {
         // smaller than it needs and clips it on both sides.
         .frame(minWidth: 480)
         .task { await model.test() }
+        .onChange(of: model.installError) { _, _ in onContentChange() }
+    }
+
+    /// The live assistant.
+    @ViewBuilder private var experimental: some View {
+        // Cannot be turned on before the model is installed: there would be
+        // nothing to run at the next recording.
+        Toggle("Live assistant", isOn: $model.liveAssistantEnabled)
+            .disabled(!model.assistantInstalled)
+        Text("Uses about 6 GB of memory and most of the GPU while recording. Apple Silicon only.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        HStack {
+            if let progress = model.installProgress {
+                ProgressView(value: progress)
+                Text(progress < 1 ? "\(Int(progress * 100)) %" : "Setting up Python…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(model.assistantInstalled ? "Speech model installed." : "Speech model not installed (4.4 GB).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(model.assistantInstalled ? "Update" : "Install…") { model.installAssistant() }
+            }
+        }
+        if let error = model.installError {
+            Text(error).font(.caption).foregroundStyle(.red)
+        }
+
+        Picker("Answers from", selection: $model.assistantBackend) {
+            ForEach(Preferences.assistantBackends, id: \.self) { backend in
+                Text(Preferences.assistantBackendName(backend)).tag(backend)
+            }
+        }
+        SecureField("Anthropic API key", text: $model.anthropicKey)
+            .disabled(model.assistantBackend != "api")
+
+        Picker("Analysis language", selection: $model.analysisLanguage) {
+            ForEach(Preferences.analysisLanguages, id: \.self) { code in
+                Text(Preferences.analysisLanguageName(code)).tag(code)
+            }
+        }
+
+        Text("The speech model is a modified version of Voxtral by Mistral AI, licensed under the Apache License 2.0.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 }

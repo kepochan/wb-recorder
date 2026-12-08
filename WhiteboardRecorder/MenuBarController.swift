@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 
     let preferences = Preferences()
     private let keychain = KeychainStore()
-    let capture: AudioCapture = CoreAudioCapture()
+    /// Concrete, not `AudioCapture`: the live assistant hands it a ring.
+    let capture = CoreAudioCapture()
     let flow = RecordingFlow()
 
     var configurationWindow: ConfigurationWindowController?
@@ -26,6 +27,9 @@ import UniformTypeIdentifiers
     private let notifications = UploadNotifications()
     private let pathMonitor = NWPathMonitor()
     private var activityObserver: AnyCancellable?
+    /// Experimental; with the switch off it only keeps the capture's ring nil.
+    private(set) lazy var assistant = AssistantCoordinator(
+        preferences: preferences, whiteboardKeychain: keychain, capture: capture)
 
     private var client: WhiteboardClient {
         WhiteboardClient(baseURL: preferences.apiBaseURL, apiKey: { [keychain] in keychain.read() })
@@ -57,11 +61,16 @@ import UniformTypeIdentifiers
     private let resumeUploadItem = NSMenuItem(title: "Resume upload", action: #selector(resumeUpload), keyEquivalent: "")
     private let stopUploadItem = NSMenuItem(title: "Stop upload…", action: #selector(stopPausedUpload), keyEquivalent: "")
     private let uploadSeparator = NSMenuItem.separator()
+    /// Brings the assistant window back if it was closed mid-meeting.
+    private let showAssistantItem = NSMenuItem(title: "Show Assistant", action: #selector(showAssistant), keyEquivalent: "")
 
     private func buildMenu() {
         durationItem.isHidden = true
         durationSeparator.isHidden = true
         contextMenu.addItem(durationItem)
+        showAssistantItem.target = self
+        showAssistantItem.isHidden = true
+        contextMenu.addItem(showAssistantItem)
         contextMenu.addItem(durationSeparator)
         uploadStatusItem.isHidden = true
         resumeUploadItem.isHidden = true
@@ -123,9 +132,11 @@ import UniformTypeIdentifiers
             durationItem.title = String(format: "Recording — %02d:%02d", elapsed / 60, elapsed % 60)
             durationItem.isHidden = false
             durationSeparator.isHidden = false
+            showAssistantItem.isHidden = !assistant.isActive
         } else {
             durationItem.isHidden = true
             durationSeparator.isHidden = true
+            showAssistantItem.isHidden = true
         }
         let waiting = uploads.waitingCount > 0 ? " (+\(uploads.waitingCount) waiting)" : ""
         switch uploads.activity {
@@ -160,8 +171,12 @@ import UniformTypeIdentifiers
             switch effect {
             case .startCapture:
                 do {
-                    startedAt = try capture.start()
+                    assistant.prepareForCapture()
+                    let started = try capture.start()
+                    startedAt = started
+                    assistant.captureStarted(at: started)
                 } catch {
+                    assistant.captureFailedToStart()
                     showAlert(title: "Cannot record", message: message(for: error))
                     apply(flow.handle(.configurationCancelled))
                     // `.startCapture` is always the first of the four effects
@@ -178,9 +193,14 @@ import UniformTypeIdentifiers
                 }
 
             case .stopCapture:
+                // The capture is stopped first and on its own; the assistant
+                // only learns of it afterwards, whichever way it went (and
+                // before the failure alert below, which is modal).
                 do {
                     currentFileURL = try capture.stop()
+                    assistant.recordingStopped()
                 } catch {
+                    assistant.recordingStopped()
                     // stop() throws when the recording is not trustworthy. The
                     // error may still carry a partial file, which is kept as the
                     // current file so the user can rescue it via "Enregistrer…";
@@ -398,6 +418,10 @@ import UniformTypeIdentifiers
 
     @objc private func showPreferences() {
         presentPreferences()
+    }
+
+    @objc private func showAssistant() {
+        assistant.showWindow()
     }
 
     @objc private func resumeUpload() {

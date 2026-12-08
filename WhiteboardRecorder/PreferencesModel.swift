@@ -20,8 +20,19 @@ final class PreferencesModel: ObservableObject {
     /// what they typed) was actually persisted.
     @Published var saveError: String?
 
+    // Live assistant (Experimental section).
+    @Published var liveAssistantEnabled = false
+    @Published var assistantBackend = "local-claude"
+    @Published var anthropicKey = ""
+    @Published var analysisLanguage = "fr"
+    @Published var assistantInstalled = false
+    /// Non-nil while the install runs: the fraction of the model downloaded.
+    @Published var installProgress: Double?
+    @Published var installError: String?
+
     private let preferences: Preferences
     private let keychain: KeychainStore
+    private let anthropicKeychain = KeychainStore(account: KeychainStore.anthropicAccount)
 
     init(preferences: Preferences, keychain: KeychainStore) {
         self.preferences = preferences
@@ -41,6 +52,14 @@ final class PreferencesModel: ObservableObject {
         esp32Host = preferences.esp32Host ?? ""
         saveFolder = preferences.saveFolder
         defaultWorkspaceID = preferences.defaultWorkspaceID ?? ""
+        anthropicKey = anthropicKeychain.read() ?? ""
+        assistantBackend = preferences.assistantBackend
+        analysisLanguage = preferences.analysisLanguage
+        assistantInstalled = makeInstaller().isInstalled
+        // The switch is only on when there is something to run: a model
+        // removed by hand (or a newer version not yet fetched) turns it off.
+        liveAssistantEnabled = preferences.liveAssistantEnabled && assistantInstalled
+        if installProgress == nil { installError = nil }
         testResult = nil
         testSucceeded = nil
         saveError = nil
@@ -88,6 +107,20 @@ final class PreferencesModel: ObservableObject {
         preferences.saveFolder = saveFolder
         preferences.defaultWorkspaceID = defaultWorkspaceID.isEmpty ? nil : defaultWorkspaceID
 
+        preferences.liveAssistantEnabled = liveAssistantEnabled && assistantInstalled
+        preferences.assistantBackend = assistantBackend
+        preferences.analysisLanguage = analysisLanguage
+        let trimmedAnthropicKey = anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedAnthropicKey.isEmpty {
+            anthropicKeychain.delete()
+        } else {
+            do {
+                try anthropicKeychain.save(trimmedAnthropicKey)
+            } catch {
+                errors.append("The Anthropic API key could not be saved to the Keychain.")
+            }
+        }
+
         saveError = errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
 
@@ -112,6 +145,60 @@ final class PreferencesModel: ObservableObject {
         } catch {
             testResult = error.localizedDescription
             testSucceeded = false
+        }
+    }
+
+    private func makeInstaller() -> AssistantInstaller {
+        let url = Self.validatedAPIBaseURL(apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines))
+            ?? preferences.apiBaseURL
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AssistantInstaller(baseURL: url, apiKey: key.isEmpty ? (keychain.read() ?? "") : key)
+    }
+
+    /// Only ever run from the Install button: 4.4 GB from the Whiteboard
+    /// server plus a Python environment, never fetched behind the user's back.
+    /// Keeps running if the window is closed (the model outlives it).
+    func installAssistant() {
+        guard installProgress == nil else { return }
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || keychain.read() != nil else {
+            installError = "Enter your Whiteboard API key first: the model is downloaded from Whiteboard."
+            return
+        }
+        let installer = makeInstaller()
+        installError = nil
+        installProgress = 0
+        Task {
+            do {
+                try await installer.install { fraction in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.installProgress != nil else { return }
+                        self.installProgress = fraction
+                    }
+                }
+                installProgress = nil
+                assistantInstalled = installer.isInstalled
+            } catch {
+                installProgress = nil
+                assistantInstalled = installer.isInstalled
+                installError = Self.describe(error)
+            }
+        }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        switch error {
+        case let error as AssistantInstallError:
+            switch error {
+            case let .checksumMismatch(path): return "The download of \(path) was corrupted. Try again."
+            case let .unsafePath(path): return "The server listed an unsafe file path (\(path))."
+            case let .bundledWorkerMissing(name): return "This copy of the app is missing \(name). Reinstall the app."
+            case let .commandFailed(output): return "Setting up Python failed: \(output)"
+            case let .insecureURL(url): return "Refusing to download over an insecure connection (\(url))."
+            }
+        case let error as APIError:
+            return error.message
+        default:
+            return error.localizedDescription
         }
     }
 

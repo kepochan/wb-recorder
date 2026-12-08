@@ -22,9 +22,11 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         // The window must be told its size: assigning `contentViewController`
         // does not resize it, and a window narrower than the content clips it
         // on both sides rather than compressing it.
-        let content = NSHostingController(rootView: PreferencesView(model: model) { [weak self] in
+        let content = NSHostingController(rootView: PreferencesView(model: model, onClose: { [weak self] in
             self?.close()
-        })
+        }, onContentChange: { [weak self] in
+            self?.fitToContent()
+        }))
         window.contentViewController = content
         window.setContentSize(content.view.fittingSize)
         window.center()
@@ -49,6 +51,14 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
+    }
+
+    /// SwiftUI lays out on the next turn, hence the hop.
+    private func fitToContent() {
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.window, let view = window.contentViewController?.view else { return }
+            window.setContentSize(view.fittingSize)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

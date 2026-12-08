@@ -1,0 +1,395 @@
+import AppKit
+import Foundation
+
+/// `SpeakerLabeler` is a value type mutated from the transcriber's pump thread
+/// (levels) and read from its reader thread (labels, under the transcript's
+/// lock). This box gives both one lock of their own; it never calls back into
+/// the transcript, so the two locks cannot deadlock.
+final class SharedSpeakerLabeler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var labeler: SpeakerLabeler
+
+    init(sampleRate: Double) {
+        labeler = SpeakerLabeler(sampleRate: sampleRate)
+    }
+
+    func add(_ levels: [SourceLevel]) {
+        lock.withLock { labeler.add(levels) }
+    }
+
+    func label(from: TimeInterval, to: TimeInterval) -> Speaker? {
+        lock.withLock { labeler.label(from: from, to: to) }
+    }
+}
+
+/// Runs the live assistant alongside a recording: the capture ring, the speech
+/// worker, the transcript and the LLM, created when a capture starts with the
+/// Experimental switch on and torn down when it stops.
+///
+/// The recording always wins. Nothing here may stop, alter or delete it: every
+/// failure of the worker or the LLM only stops the assistant and says so. The
+/// only thing this class gives the capture is a ring to copy into, and the
+/// capture already drops into it rather than ever waiting on it.
+@MainActor final class AssistantCoordinator {
+    static let stoppedMessage = "Assistant stopped — the recording continues"
+    static let unavailableMessage = "Assistant unavailable for this recording"
+
+    /// Everything that belongs to one recording. Callbacks hold on to the
+    /// instance they were made for and compare it with `live`: once the
+    /// recording has stopped (or the assistant failed), `live` is something
+    /// else and late deltas, levels or answer chunks are dropped.
+    private final class Live {
+        let startedAt: Date
+        let ring: LiveAudioRing
+        let labeler: SharedSpeakerLabeler
+        let transcript: MeetingTranscript
+        let transcriber: VoxtralTranscriber
+        let llm: LLMClient
+        let session: AssistantSession
+        var transcriberRunning = false
+        var llmReady = false
+        var tasks: [Task<Void, Never>] = []
+
+        init(startedAt: Date, ring: LiveAudioRing, labeler: SharedSpeakerLabeler,
+             transcript: MeetingTranscript, transcriber: VoxtralTranscriber, llm: LLMClient) {
+            self.startedAt = startedAt
+            self.ring = ring
+            self.labeler = labeler
+            self.transcript = transcript
+            self.transcriber = transcriber
+            self.llm = llm
+            self.session = AssistantSession(transcript: transcript) {
+                Date().timeIntervalSince(startedAt)
+            }
+        }
+
+        var elapsed: TimeInterval { Date().timeIntervalSince(startedAt) }
+    }
+
+    private let preferences: Preferences
+    private let whiteboardKeychain: KeychainStore
+    private let anthropicKeychain = KeychainStore(account: KeychainStore.anthropicAccount)
+    private let capture: CoreAudioCapture
+    private let model = AssistantViewModel()
+    /// Built the first time a recording wants the assistant, so with the
+    /// switch off not even a window exists.
+    private var window: AssistantWindowController?
+
+    /// Set by `prepareForCapture` for the recording about to start.
+    private var wanted = false
+    private var pendingRing: LiveAudioRing?
+    private var unavailableReason: String?
+    private var live: Live?
+
+    init(preferences: Preferences, whiteboardKeychain: KeychainStore, capture: CoreAudioCapture) {
+        self.preferences = preferences
+        self.whiteboardKeychain = whiteboardKeychain
+        self.capture = capture
+        model.onPrompt = { [weak self] in self?.dispatch(.promptTapped(at: self?.live?.elapsed ?? 0), label: "Prompt") }
+        model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
+        model.onAnalyze = { [weak self] in self?.dispatch(.analyzeTapped, label: "Analyze") }
+    }
+
+    /// True while the window belongs to the current recording, for the
+    /// "Show Assistant" menu item.
+    var isActive: Bool { wanted }
+
+    func showWindow() {
+        guard wanted else { return }
+        presentWindow()
+    }
+
+    private func presentWindow() {
+        let controller = window ?? AssistantWindowController(model: model)
+        window = controller
+        controller.present()
+    }
+
+    // MARK: - Recording life
+
+    /// Before `capture.start()`. With the switch off this only makes sure the
+    /// capture has no ring, so nothing of the assistant runs or downloads.
+    func prepareForCapture() {
+        capture.liveTap = nil
+        pendingRing = nil
+        unavailableReason = nil
+        wanted = preferences.liveAssistantEnabled
+        guard wanted else { return }
+
+        guard makeInstaller().isInstalled else {
+            unavailableReason = "The speech model is not installed (Preferences → Experimental)."
+            return
+        }
+        // A new ring per recording: one left over from the last meeting would
+        // hold its audio and its frame counter.
+        guard let ring = CoreAudioCapture.makeLiveTap() else {
+            unavailableReason = "No input device to listen to."
+            return
+        }
+        pendingRing = ring
+        capture.liveTap = ring
+    }
+
+    /// `capture.start()` threw: nothing was recorded, nothing to assist.
+    func captureFailedToStart() {
+        capture.liveTap = nil
+        pendingRing = nil
+        wanted = false
+    }
+
+    /// After `capture.start()` returned.
+    func captureStarted(at startedAt: Date) {
+        // The capture took its own reference at start; clearing it here means
+        // the next recording can never pick this ring up by accident.
+        let ring = pendingRing
+        pendingRing = nil
+        capture.liveTap = nil
+        guard wanted else { return }
+
+        model.reset()
+        presentWindow()
+
+        guard let ring else {
+            showUnavailable(unavailableReason)
+            return
+        }
+        // The ring is built at the default input's rate; when the capture ended
+        // up at another rate it was not wired in and no audio would ever come.
+        guard capture.isLiveTapActive else {
+            showUnavailable("The input device's sample rate changed as the recording started.")
+            return
+        }
+        guard let llm = makeLLM() else { return }
+        start(ring: ring, llm: llm, startedAt: startedAt)
+    }
+
+    /// After the capture stopped, whichever way it stopped.
+    func recordingStopped() {
+        wanted = false
+        capture.liveTap = nil
+        pendingRing = nil
+        if let live {
+            _ = live.session.handle(.recordingStopped)
+            tearDown(live)
+        }
+        live = nil
+        window?.close()
+    }
+
+    // MARK: - Starting
+
+    private func makeInstaller() -> AssistantInstaller {
+        AssistantInstaller(baseURL: preferences.apiBaseURL, apiKey: whiteboardKeychain.read() ?? "")
+    }
+
+    private func makeLLM() -> LLMClient? {
+        switch preferences.assistantBackend {
+        case "api":
+            guard let key = anthropicKeychain.read(), !key.isEmpty else {
+                showUnavailable("No Anthropic API key in Preferences → Experimental.")
+                return nil
+            }
+            return ClaudeAPIClient(apiKey: key, session: URLSession.shared)
+        default:
+            return ClaudeCodeSession()
+        }
+    }
+
+    /// `uv run` with the bundled binary by absolute path: an app opened from
+    /// Finder has no Homebrew on its PATH. The uv directories are the ones the
+    /// installer used, so `uv run` finds the interpreter and venv it set up
+    /// instead of fetching new ones. `/usr/bin/env` sets them because the
+    /// transcriber takes only a command line.
+    private func workerLaunch(installer: AssistantInstaller) -> [String] {
+        let root = AssistantInstaller.defaultRoot
+        let uv = Bundle.main.resourceURL?.appendingPathComponent("Assistant/uv").path ?? "uv"
+        return [
+            "/usr/bin/env",
+            "UV_PYTHON_INSTALL_DIR=\(root.appendingPathComponent("python").path)",
+            "UV_CACHE_DIR=\(root.appendingPathComponent("uv-cache").path)",
+            "UV_PROJECT_ENVIRONMENT=\(installer.workerDirectory.appendingPathComponent(".venv").path)",
+            uv, "run", "--project", installer.workerDirectory.path,
+            "python", "voxtral_worker.py", "--model", installer.modelDirectory.path,
+        ]
+    }
+
+    private func start(ring: LiveAudioRing, llm: LLMClient, startedAt: Date) {
+        let installer = makeInstaller()
+        let labeler = SharedSpeakerLabeler(sampleRate: ring.sampleRate)
+        let transcript = MeetingTranscript { from, to in labeler.label(from: from, to: to) }
+        let transcriber = VoxtralTranscriber(launch: workerLaunch(installer: installer),
+                                             workingDirectory: installer.workerDirectory)
+        let live = Live(startedAt: startedAt, ring: ring, labeler: labeler,
+                        transcript: transcript, transcriber: transcriber, llm: llm)
+        self.live = live
+
+        // Pump thread; the labeler has its own lock and touches no UI.
+        transcriber.onLevels = { levels in labeler.add(levels) }
+        transcriber.onDelta = { [weak self] delta in
+            DispatchQueue.main.async {
+                guard let self, self.live === live else { return }
+                live.transcript.append(delta)
+            }
+        }
+        transcriber.onStateChange = { [weak self] state in
+            DispatchQueue.main.async {
+                guard let self, self.live === live else { return }
+                switch state {
+                case .loading:
+                    break
+                case .running:
+                    live.transcriberRunning = true
+                case let .stopped(reason):
+                    self.fail(live, detail: reason ?? "The transcription stopped.")
+                    return
+                }
+                self.refresh()
+            }
+        }
+
+        model.status = "Loading the speech model…"
+        do {
+            try transcriber.start(ring: ring)
+        } catch {
+            fail(live, detail: "The transcription could not start (\(error)).")
+            return
+        }
+
+        let system = AssistantPrompts.system(analysisLanguage: preferences.analysisLanguage)
+        live.tasks.append(Task { [weak self] in
+            do {
+                try await llm.start(system: system)
+                guard let self, self.live === live else { return }
+                live.llmReady = true
+                self.refresh()
+            } catch {
+                guard let self, self.live === live else { return }
+                self.fail(live, detail: Self.describe(error))
+            }
+        })
+        refresh()
+    }
+
+    // MARK: - Buttons
+
+    private func dispatch(_ event: AssistantSession.Event, label: String) {
+        guard let live else { return }
+        let effects = live.session.handle(event)
+        for effect in effects {
+            switch effect {
+            case let .setPromptRecording(open):
+                model.promptOpen = open
+            case let .showMessage(message):
+                model.answers.append(.init(time: Date(), action: label, text: message, isNote: true))
+            case let .waitThenSend(seconds):
+                live.tasks.append(Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                    guard let self, self.live === live else { return }
+                    self.dispatch(.promptWaitElapsed, label: label)
+                })
+            case let .send(action):
+                send(action, label: label, live: live)
+            }
+        }
+        refresh()
+    }
+
+    private func send(_ action: AssistantAction, label: String, live: Live) {
+        let request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
+        let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false)
+        model.answers.append(entry)
+        let stream = live.llm.send(request)
+        // Inherits the main actor: the stream yields on a background thread,
+        // and each `await` resumes here on the main thread.
+        live.tasks.append(Task { [weak self] in
+            do {
+                for try await chunk in stream {
+                    guard let self, self.live === live else { return }
+                    self.model.appendText(chunk, to: entry.id)
+                }
+                guard let self, self.live === live else { return }
+                if self.model.text(of: entry.id).isEmpty {
+                    self.model.appendText("(no answer)", to: entry.id)
+                }
+                _ = live.session.handle(.answerFinished)
+                self.refresh()
+            } catch {
+                guard let self, self.live === live else { return }
+                self.fail(live, detail: Self.describe(error))
+            }
+        })
+    }
+
+    // MARK: - State
+
+    private func refresh() {
+        guard let live else {
+            model.canRequest = false
+            model.canTapPrompt = false
+            return
+        }
+        let ready = live.transcriberRunning && live.llmReady
+        model.canRequest = ready && live.session.canRequest
+        model.canTapPrompt = ready && live.session.canTapPrompt
+        if !live.transcriberRunning {
+            model.status = "Loading the speech model…"
+        } else if !live.llmReady {
+            model.status = "Starting Claude…"
+        } else if live.session.state == .answering || isWaiting(live) {
+            model.status = "Asking Claude…"
+        } else if model.promptOpen {
+            model.status = "Listening to your prompt — tap Stop prompt when done"
+        } else {
+            model.status = "Listening"
+        }
+        model.statusIsError = false
+        model.detail = nil
+    }
+
+    private func isWaiting(_ live: Live) -> Bool {
+        if case .waitingForPrompt = live.session.state { return true }
+        return false
+    }
+
+    private func showUnavailable(_ reason: String?) {
+        model.status = Self.unavailableMessage
+        model.detail = reason
+        model.statusIsError = true
+        model.canRequest = false
+        model.canTapPrompt = false
+        model.promptOpen = false
+    }
+
+    /// The worker or the LLM failed: stop the assistant, keep its answers on
+    /// screen, leave the capture alone.
+    private func fail(_ failed: Live, detail: String) {
+        guard live === failed else { return }
+        _ = failed.session.handle(.recordingStopped)
+        tearDown(failed)
+        live = nil
+        model.status = Self.stoppedMessage
+        model.detail = detail
+        model.statusIsError = true
+        model.canRequest = false
+        model.canTapPrompt = false
+        model.promptOpen = false
+    }
+
+    private func tearDown(_ live: Live) {
+        live.tasks.forEach { $0.cancel() }
+        live.tasks.removeAll()
+        live.transcriber.stop()
+        live.llm.stop()
+    }
+
+    private static func describe(_ error: Error) -> String {
+        switch error as? LLMError {
+        case .notInstalled?: return "Claude Code was not found on this Mac (looked in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin)."
+        case .notLoggedIn?: return "Claude Code is not logged in. Run `claude` in a terminal once."
+        case .processDied?: return "The claude process stopped."
+        case let .http(status)?: return "The Anthropic API answered with HTTP \(status)."
+        case .badResponse?: return "Claude's answer could not be read."
+        case nil: return error.localizedDescription
+        }
+    }
+}
