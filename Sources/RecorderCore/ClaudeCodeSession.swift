@@ -22,16 +22,22 @@ public final class ClaudeCodeSession: LLMClient {
     private var dead = false
     private var stopped = false
     private var inFlight = false
+    /// Counts turns; a termination handler only clears the turn it belongs to.
+    private var generation = 0
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
 
-    public init(executable: URL? = nil) {
-        self.explicitExecutable = executable
+    public convenience init(executable: URL? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        self.searchDirectories = [
+        self.init(executable: executable, searchDirectories: [
             home.appendingPathComponent(".local/bin"),
             URL(fileURLWithPath: "/opt/homebrew/bin"),
             URL(fileURLWithPath: "/usr/local/bin"),
-        ]
+        ])
+    }
+
+    init(executable: URL?, searchDirectories: [URL]) {
+        self.explicitExecutable = executable
+        self.searchDirectories = searchDirectories
     }
 
     /// An app launched from Finder has no Homebrew or ~/.local/bin on PATH.
@@ -61,6 +67,13 @@ public final class ClaudeCodeSession: LLMClient {
         child.standardInput = stdin
         child.standardOutput = stdout
         child.standardError = FileHandle.nullDevice
+        // From Finder the PATH lacks Homebrew and ~/.local/bin, which an
+        // npm-installed claude (`#!/usr/bin/env node`) needs to find node.
+        var environment = ProcessInfo.processInfo.environment
+        let extra = searchDirectories.map(\.path)
+        let inherited = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        environment["PATH"] = (extra + inherited.filter { !extra.contains($0) }).joined(separator: ":")
+        child.environment = environment
         // A dead child must make writes fail with EPIPE, not kill the app.
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         do { try child.run() } catch { throw LLMError.notInstalled }
@@ -83,14 +96,23 @@ public final class ClaudeCodeSession: LLMClient {
 
     public func send(_ text: String) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
+            var turn = 0
             let state: (Int32, LLMError?) = lock.withLock {
                 if process == nil || dead || stopped { return (-1, .processDied) }
                 if inFlight { return (-1, .badResponse) }
                 inFlight = true
+                generation += 1
+                turn = generation
                 self.continuation = continuation
                 return (stdinFD, nil)
             }
             if let error = state.1 { continuation.finish(throwing: error); return }
+            continuation.onTermination = { [weak self] _ in
+                // Consumer gone: drop further deltas, keep `inFlight` until the
+                // result. Only if this turn is still the current one.
+                guard let self else { return }
+                self.lock.withLock { if self.generation == turn { self.continuation = nil } }
+            }
 
             let payload: [String: Any] = ["type": "user", "message": ["role": "user", "content": text]]
             guard var line = try? JSONSerialization.data(withJSONObject: payload) else {
@@ -99,10 +121,6 @@ public final class ClaudeCodeSession: LLMClient {
             line.append(0x0A)
             if !Self.writeAll(line, to: state.0) { finishTurn(throwing: LLMError.processDied) }
 
-            continuation.onTermination = { [weak self] _ in
-                // Consumer gone: drop further deltas, keep `inFlight` until the result.
-                self?.lock.withLock { self?.continuation = nil }
-            }
         }
     }
 

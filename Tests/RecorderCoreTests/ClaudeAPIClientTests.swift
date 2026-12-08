@@ -66,4 +66,15 @@ struct ClaudeAPIClientTests {
         try await client.start(system: "sys")
         await #expect(throws: LLMError.badResponse) { try await collect(client.send("q")) }
     }
+
+    @Test func anEmptyAnswerNeverBecomesAnAssistantTurn() async throws {
+        let fake = FakeSession()
+        fake.script = [.status(200, sse([])), .status(200, sse(["Ok"]))]
+        let client = ClaudeAPIClient(apiKey: "k", session: fake)
+        try await client.start(system: "sys")
+        #expect(try await collect(client.send("q1")).isEmpty)
+        _ = try await collect(client.send("q2"))
+        let messages = try #require(body(fake.calls[1])["messages"] as? [[String: String]])
+        #expect(messages == [["role": "user", "content": "q2"]])
+    }
 }

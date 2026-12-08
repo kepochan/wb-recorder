@@ -31,6 +31,12 @@ case "$mode" in
       echo '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}'
     done
     ;;
+  path)
+    read -r line
+    printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%s"}}}\n' "$PATH"
+    echo '{"type":"result","is_error":false}'
+    cat > /dev/null
+    ;;
   args)
     shift
     read -r line

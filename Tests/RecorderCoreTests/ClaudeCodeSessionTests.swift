@@ -4,7 +4,7 @@ import Testing
 
 struct ClaudeCodeSessionTests {
     /// A wrapper that runs the fake claude in `mode`, whatever flags it gets.
-    private func fakeClaude(_ mode: String) throws -> URL {
+    func fakeClaude(_ mode: String) throws -> URL {
         let script = try #require(Bundle.module.url(forResource: "fake_claude", withExtension: "sh"))
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -14,7 +14,7 @@ struct ClaudeCodeSessionTests {
         return wrapper
     }
 
-    private func collect(_ stream: AsyncThrowingStream<String, Error>) async throws -> [String] {
+    func collect(_ stream: AsyncThrowingStream<String, Error>) async throws -> [String] {
         var out: [String] = []
         for try await piece in stream { out.append(piece) }
         return out
@@ -75,5 +75,25 @@ struct ClaudeCodeSessionTests {
         #expect(ClaudeCodeSession.event(from: ignored) == nil)
         let failure = Data(#"{"type":"result","is_error":true,"result":"boom"}"#.utf8)
         #expect(ClaudeCodeSession.event(from: failure) == .result(error: .badResponse))
+    }
+}
+
+extension ClaudeCodeSessionTests {
+    @Test func aTurnRightAfterTheLastOneKeepsItsStream() async throws {
+        let session = ClaudeCodeSession(executable: try fakeClaude("echo"))
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        for _ in 0..<200 {
+            #expect(try await collect(session.send("x")) == ["« Attention", ", une filiale…"])
+        }
+    }
+
+    @Test func theChildFindsToolsInTheSearchDirectories() async throws {
+        let dir = URL(fileURLWithPath: "/opt/fake-claude-bin")
+        let session = ClaudeCodeSession(executable: try fakeClaude("path"), searchDirectories: [dir])
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        let path = try await collect(session.send("x")).joined()
+        #expect(path.hasPrefix("/opt/fake-claude-bin:"))
     }
 }

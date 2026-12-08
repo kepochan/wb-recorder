@@ -44,8 +44,12 @@ public final class ClaudeAPIClient: LLMClient {
                 do {
                     let answer = try await self.run(system: system, messages: messages, continuation: continuation)
                     self.lock.withLock {
-                        self.turns.append(["role": "user", "content": text])
-                        self.turns.append(["role": "assistant", "content": answer])
+                        // The API rejects empty assistant content (400) for the
+                        // rest of the meeting: an empty answer leaves no trace.
+                        if !answer.isEmpty {
+                            self.turns.append(["role": "user", "content": text])
+                            self.turns.append(["role": "assistant", "content": answer])
+                        }
                         self.inFlight = false
                     }
                     continuation.finish()
