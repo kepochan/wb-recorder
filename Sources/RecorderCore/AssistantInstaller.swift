@@ -1,0 +1,235 @@
+import CryptoKit
+import Foundation
+
+/// What the Whiteboard server says the assistant model consists of.
+/// The contract is proposed to the backend and may still change: only
+/// `AssistantInstaller.manifestPath` and this decoding should need to follow.
+struct AssistantManifest: Decodable, Equatable {
+    struct File: Decodable, Equatable {
+        let path: String
+        let url: URL
+        let size: Int64
+        let sha256: String
+    }
+
+    let version: String
+    let files: [File]
+
+    static func decode(_ data: Data) throws -> AssistantManifest {
+        do {
+            return try JSONDecoder().decode(AssistantManifest.self, from: data)
+        } catch {
+            throw APIError.invalidResponse
+        }
+    }
+}
+
+public enum AssistantInstallError: Error, Equatable {
+    case checksumMismatch(path: String)
+    case unsafePath(String)
+    case bundledWorkerMissing(String)
+    case commandFailed(String)
+}
+
+/// Runs an executable to completion; injected so tests never run `uv`.
+public typealias AssistantCommandRunner = @Sendable (_ executable: URL, _ arguments: [String], _ environment: [String: String]) async throws -> Void
+
+/// Downloads the Voxtral model from Whiteboard and prepares the worker's
+/// Python environment, everything under one root so nothing lands elsewhere.
+public final class AssistantInstaller: @unchecked Sendable {
+    /// Relative to the API base URL.
+    static let manifestPath = "assistant/voxtral/manifest.json"
+    static let workerFiles = ["pyproject.toml", "uv.lock", "voxtral_worker.py", "memory_fixes.py"]
+
+    public static var defaultRoot: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("WhiteboardRecorder/Assistant", isDirectory: true)
+    }
+
+    private struct Installed: Codable {
+        var version: String
+        var files: [String]
+    }
+
+    private let baseURL: URL
+    private let apiKey: String
+    private let root: URL
+    private let session: HTTPSession
+    private let bundledAssistant: URL
+    private let run: AssistantCommandRunner
+
+    public var modelDirectory: URL { root.appendingPathComponent("model", isDirectory: true) }
+    public var workerDirectory: URL { root.appendingPathComponent("worker", isDirectory: true) }
+    private var installedFile: URL { root.appendingPathComponent("installed.json") }
+
+    /// - Parameter bundledAssistant: the app's `Resources/Assistant` (uv plus the worker sources).
+    public init(
+        baseURL: URL,
+        apiKey: String,
+        root: URL = AssistantInstaller.defaultRoot,
+        session: HTTPSession = URLSession.shared,
+        bundledAssistant: URL = Bundle.main.resourceURL?.appendingPathComponent("Assistant") ?? URL(fileURLWithPath: "/nonexistent"),
+        runner: @escaping AssistantCommandRunner = AssistantInstaller.runProcess
+    ) {
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.root = root
+        self.session = session
+        self.bundledAssistant = bundledAssistant
+        self.run = runner
+    }
+
+    public var isInstalled: Bool { installed() != nil }
+
+    private func installed() -> Installed? {
+        guard let data = try? Data(contentsOf: installedFile),
+              let value = try? JSONDecoder().decode(Installed.self, from: data) else { return nil }
+        return value
+    }
+
+    /// `progress` is the fraction (0...1) of model bytes downloaded.
+    public func install(progress: @escaping (Double) -> Void) async throws {
+        let fm = FileManager.default
+        let manifest = try await fetchManifest()
+        for file in manifest.files { try validate(file.path) }
+        try fm.createDirectory(at: modelDirectory, withIntermediateDirectories: true)
+
+        let previous = installed()
+        if previous?.version != manifest.version {
+            let total = max(manifest.files.reduce(0) { $0 + $1.size }, 1)
+            var done: Int64 = 0
+            for file in manifest.files {
+                try await download(file) { delta in
+                    done += delta
+                    progress(min(Double(done) / Double(total), 1))
+                }
+            }
+            // Files the old version had and the new one drops would otherwise linger.
+            let kept = Set(manifest.files.map(\.path))
+            for stale in (previous?.files ?? []) where !kept.contains(stale) && (try? validate(stale)) != nil {
+                try? fm.removeItem(at: modelDirectory.appendingPathComponent(stale))
+            }
+        }
+        progress(1)
+
+        // The bundled worker can change with an app update even when the model has not.
+        try copyWorker()
+        try await syncPython()
+
+        // Written last: its presence means everything above completed.
+        let record = Installed(version: manifest.version, files: manifest.files.map(\.path))
+        try JSONEncoder().encode(record).write(to: installedFile, options: .atomic)
+    }
+
+    // MARK: - Steps
+
+    private func fetchManifest() async throws -> AssistantManifest {
+        let (data, response) = try await session.data(for: authorized(baseURL.appendingPathComponent(Self.manifestPath)))
+        try check(response, data)
+        return try AssistantManifest.decode(data)
+    }
+
+    private func authorized(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        // The key is Whiteboard's; a manifest pointing elsewhere (signed storage URLs) must not receive it.
+        if url.host == baseURL.host { request.setValue(apiKey, forHTTPHeaderField: "X-API-Key") }
+        return request
+    }
+
+    private func check(_ response: URLResponse, _ data: Data = Data()) throws {
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else { throw APIError.from(status: http.statusCode, body: data) }
+    }
+
+    /// A manifest must not be able to write outside the model directory.
+    @discardableResult
+    private func validate(_ path: String) throws -> String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        if path.isEmpty || path.hasPrefix("/") || parts.contains("..") || parts.contains("") {
+            throw AssistantInstallError.unsafePath(path)
+        }
+        return path
+    }
+
+    private func download(_ file: AssistantManifest.File, bytesWritten: (Int64) -> Void) async throws {
+        let fm = FileManager.default
+        let (chunks, response) = try await session.chunks(for: authorized(file.url))
+        try check(response)
+
+        // In the root, not the system temp dir: the final move stays on one volume.
+        let temp = root.appendingPathComponent(".download-\(UUID().uuidString)")
+        fm.createFile(atPath: temp.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: temp)
+        var hasher = SHA256()
+        do {
+            for try await chunk in chunks {
+                try handle.write(contentsOf: chunk)
+                hasher.update(data: chunk)
+                bytesWritten(Int64(chunk.count))
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? fm.removeItem(at: temp)
+            throw error
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard digest == file.sha256.lowercased() else {
+            try? fm.removeItem(at: temp)
+            throw AssistantInstallError.checksumMismatch(path: file.path)
+        }
+
+        let destination = modelDirectory.appendingPathComponent(file.path)
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: temp)
+        } else {
+            try fm.moveItem(at: temp, to: destination)
+        }
+    }
+
+    private func copyWorker() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: workerDirectory, withIntermediateDirectories: true)
+        for name in Self.workerFiles {
+            let source = bundledAssistant.appendingPathComponent(name)
+            guard fm.fileExists(atPath: source.path) else { throw AssistantInstallError.bundledWorkerMissing(name) }
+            let destination = workerDirectory.appendingPathComponent(name)
+            if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+            try fm.copyItem(at: source, to: destination)
+        }
+    }
+
+    private func syncPython() async throws {
+        let uv = bundledAssistant.appendingPathComponent("uv")
+        // Interpreter, cache and venv all stay under the root so uninstalling is deleting one folder.
+        let environment = [
+            "UV_PYTHON_INSTALL_DIR": root.appendingPathComponent("python").path,
+            "UV_CACHE_DIR": root.appendingPathComponent("uv-cache").path,
+            "UV_PROJECT_ENVIRONMENT": workerDirectory.appendingPathComponent(".venv").path,
+        ]
+        try await run(uv, ["sync", "--project", workerDirectory.path], environment)
+    }
+
+    @Sendable
+    public static func runProcess(_ executable: URL, _ arguments: [String], _ environment: [String: String]) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = arguments
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+            let pipe = Pipe()
+            process.standardError = pipe
+            process.standardOutput = pipe
+            process.terminationHandler = { finished in
+                if finished.terminationStatus == 0 {
+                    continuation.resume()
+                } else {
+                    let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    continuation.resume(throwing: AssistantInstallError.commandFailed(String(output.suffix(2000))))
+                }
+            }
+            do { try process.run() } catch { continuation.resume(throwing: error) }
+        }
+    }
+}
