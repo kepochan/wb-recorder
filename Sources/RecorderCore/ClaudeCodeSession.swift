@@ -58,6 +58,9 @@ public final class ClaudeCodeSession: LLMClient {
 
     public func start(system: String) async throws {
         guard let executable = resolveExecutable() else { throw LLMError.notInstalled }
+        // A session is for one meeting: once stopped (possibly while this
+        // start was on its way), it never spawns again.
+        if lock.withLock({ stopped }) { throw LLMError.processDied }
         if lock.withLock({ process != nil }) { return }
 
         let child = Process()
@@ -78,12 +81,21 @@ public final class ClaudeCodeSession: LLMClient {
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         do { try child.run() } catch { throw LLMError.notInstalled }
 
-        lock.withLock {
+        // `stop()` may have run between the check above and `run()`: it found
+        // no process to end, so this child is ended here instead of being
+        // left running until the app quits.
+        let stoppedMeanwhile: Bool = lock.withLock {
+            if stopped { return true }
             process = child
             stdinHandle = stdin.fileHandleForWriting
             stdinFD = stdin.fileHandleForWriting.fileDescriptor
             dead = false
-            stopped = false
+            return false
+        }
+        if stoppedMeanwhile {
+            try? stdin.fileHandleForWriting.close()
+            child.terminate()
+            throw LLMError.processDied
         }
         let reader = stdout.fileHandleForReading
         let thread = Thread { [self] in
@@ -123,6 +135,8 @@ public final class ClaudeCodeSession: LLMClient {
 
         }
     }
+
+    var isChildRunning: Bool { lock.withLock { process?.isRunning ?? false } }
 
     public func stop() {
         let (child, handle): (Process?, FileHandle?) = lock.withLock {

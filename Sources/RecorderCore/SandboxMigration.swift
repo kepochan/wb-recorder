@@ -55,11 +55,15 @@ public struct SandboxMigration {
     public func runIfNeeded() {
         guard !defaults.bool(forKey: Self.doneKey) else { return }
         var succeeded = true
-        if exists(containerSupport) {
-            succeeded = merge(containerSupport, into: support, topLevel: true) && succeeded
+        switch presence(containerSupport) {
+        case .present: succeeded = merge(containerSupport, into: support, topLevel: true) && succeeded
+        case .absent: break
+        case .unknown: succeeded = false
         }
-        if exists(containerPreferences) {
-            succeeded = importPreferences() && succeeded
+        switch presence(containerPreferences) {
+        case .present: succeeded = importPreferences() && succeeded
+        case .absent: break
+        case .unknown: succeeded = false
         }
         if succeeded {
             defaults.set(true, forKey: Self.doneKey)
@@ -72,6 +76,12 @@ public struct SandboxMigration {
 
     /// Moves each item of `source` into `destination` where nothing has that
     /// name yet; folders that exist on both sides are merged item by item.
+    /// A file that exists on both sides is left in the container and logged:
+    /// that is a final answer, not a failure to retry.
+    ///
+    /// The upload queue moves last, and only once everything else has: a
+    /// queue naming a recording that stayed behind would make the next launch
+    /// drop that entry for good.
     private func merge(_ source: URL, into destination: URL, topLevel: Bool) -> Bool {
         let items: [URL]
         do {
@@ -82,43 +92,82 @@ public struct SandboxMigration {
             return false
         }
 
+        let queue = topLevel ? items.first { $0.lastPathComponent == Self.queueName } : nil
         var succeeded = true
-        for item in items {
-            let name = item.lastPathComponent
-            var target = destination.appendingPathComponent(name)
-
-            if exists(target) {
+        for item in items where item != queue {
+            let target = destination.appendingPathComponent(item.lastPathComponent)
+            switch presence(target) {
+            case .absent:
+                succeeded = move(item, to: target) && succeeded
+            case .unknown:
+                succeeded = false
+            case .present:
                 if isDirectory(item) && isDirectory(target) {
                     succeeded = merge(item, into: target, topLevel: false) && succeeded
-                    continue
-                }
-                // Two upload queues cannot be merged safely; the container's
-                // is kept beside the live one for a human to look at.
-                guard topLevel, name == Self.queueName else {
+                } else if isDirectory(item) != isDirectory(target) {
+                    // A folder against a file: its contents could not move.
+                    log("cannot merge \(item.path): \(target.path) is not the same kind of item")
+                    succeeded = false
+                } else {
                     log("kept \(item.path): \(target.path) already exists")
-                    continue
                 }
-                target = destination.appendingPathComponent(Self.conflictingQueueName)
-                guard !exists(target) else {
-                    log("kept \(item.path): \(target.path) already exists")
-                    continue
-                }
-                log("both homes have an upload queue; the container's is now \(target.path)")
-            }
-
-            do {
-                try fm.moveItem(at: item, to: target)
-            } catch {
-                log("cannot move \(item.path) to \(target.path): \(error)")
-                succeeded = false
             }
         }
-        return succeeded
+
+        guard let queue else { return succeeded }
+        guard succeeded else {
+            log("kept \(queue.path) until every recording has moved")
+            return false
+        }
+        // Two upload queues cannot be merged safely; the container's is kept
+        // beside the live one for a human to look at.
+        for name in [Self.queueName, Self.conflictingQueueName] {
+            let target = destination.appendingPathComponent(name)
+            switch presence(target) {
+            case .absent:
+                if name == Self.conflictingQueueName {
+                    log("both homes have an upload queue; the container's is now \(target.path)")
+                }
+                return move(queue, to: target)
+            case .unknown:
+                return false
+            case .present:
+                continue
+            }
+        }
+        log("kept \(queue.path): both queue names are taken")
+        return true
     }
 
-    /// Also true for a dangling symlink, which must not be replaced either.
-    private func exists(_ url: URL) -> Bool {
-        (try? fm.attributesOfItem(atPath: url.path)) != nil
+    private func move(_ item: URL, to target: URL) -> Bool {
+        do {
+            try fm.moveItem(at: item, to: target)
+            return true
+        } catch {
+            log("cannot move \(item.path) to \(target.path): \(error)")
+            return false
+        }
+    }
+
+    private enum Presence { case present, absent, unknown }
+
+    /// Only "no such file" means absent. Anything else (EPERM from App Data
+    /// protection, EACCES) means we could not look, which must not be taken
+    /// for an empty container and marked done. A dangling symlink is present.
+    private func presence(_ url: URL) -> Presence {
+        do {
+            _ = try fm.attributesOfItem(atPath: url.path)
+            return .present
+        } catch let error as NSError {
+            let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            if (error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError)
+                || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT))
+                || (underlying?.domain == NSPOSIXErrorDomain && underlying?.code == Int(ENOENT)) {
+                return .absent
+            }
+            log("cannot look at \(url.path): \(error)")
+            return .unknown
+        }
     }
 
     private func isDirectory(_ url: URL) -> Bool {

@@ -67,6 +67,21 @@ private func isStopped(_ state: TranscriberState?) -> Bool {
         #expect(!transcriber.isWorkerAlive)
     }
 
+    @Test func aHardStopEndsTheWorkerAtOnce() async throws {
+        // The coordinator throws the tail away; a 6 GB worker must not stay
+        // resident for the grace period while the next meeting starts another.
+        let transcriber = try fakeWorker("linger")
+        let events = Events()
+        events.attach(to: transcriber)
+        try transcriber.start(ring: LiveAudioRing(seconds: 1, sampleRate: 48_000))
+        #expect(await eventually { events.states == [.loading, .running] })
+
+        transcriber.stop(grace: 0)
+        #expect(await eventually(2) { !transcriber.isWorkerAlive })
+        // Reported just after the reap, from the reader thread.
+        #expect(await eventually(1) { events.states.last == .stopped(reason: nil) })
+    }
+
     @Test func workerExitReportsStoppedAndKeepsNoProcess() async throws {
         let transcriber = try fakeWorker("fail")
         let events = Events()

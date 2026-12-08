@@ -47,6 +47,15 @@ struct ClaudeCodeSessionTests {
         await #expect(throws: LLMError.processDied) { try await collect(session.send("again")) }
     }
 
+    @Test func aStopBeforeTheStartFinishesLeavesNoClaudeRunning() async throws {
+        // The recording can stop while `start` is still on its way; the child
+        // it spawns afterwards must not outlive the session.
+        let session = ClaudeCodeSession(executable: try fakeClaude("echo"))
+        session.stop()
+        await #expect(throws: LLMError.processDied) { try await session.start(system: "sys") }
+        #expect(!session.isChildRunning)
+    }
+
     @Test func aMissingClaudeBinaryFailsFast() async throws {
         let session = ClaudeCodeSession(executable: URL(fileURLWithPath: "/nonexistent/claude"))
         let began = Date()

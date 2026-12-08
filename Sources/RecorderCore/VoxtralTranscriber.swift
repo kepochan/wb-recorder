@@ -50,7 +50,7 @@ public final class VoxtralTranscriber: LiveTranscriber {
     }
 
     /// True while a worker process exists and has not been reaped.
-    var isWorkerAlive: Bool {
+    public var isWorkerAlive: Bool {
         lock.withLock { process?.isRunning ?? false }
     }
 
@@ -104,14 +104,29 @@ public final class VoxtralTranscriber: LiveTranscriber {
     /// state becomes `.stopped(reason: nil)`. Returns at once: deltas for the
     /// tail may still arrive.
     public func stop() {
+        stop(grace: Self.drainGrace)
+    }
+
+    /// `grace: 0` ends the worker now instead of letting it transcribe its
+    /// tail: for a caller that throws the tail away and must not keep a
+    /// multi-GB model resident while the next meeting starts another one.
+    public func stop(grace: TimeInterval) {
         let running: (Process, DispatchSemaphore)? = lock.withLock {
             guard let process, !stopRequested else { return nil }
             stopRequested = true
             return (process, wake)
         }
-        guard let (worker, wake) = running else { return }
+        guard let (worker, wake) = running else {
+            // Already stopping gracefully: a hard stop still cuts it short.
+            if grace <= 0, let worker = lock.withLock({ process }), worker.isRunning { worker.terminate() }
+            return
+        }
         wake.signal()
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.drainGrace) { [weak worker] in
+        if grace <= 0 {
+            worker.terminate()
+            return
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [weak worker] in
             if let worker, worker.isRunning { worker.terminate() }
         }
     }

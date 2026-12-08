@@ -14,6 +14,12 @@ case "$1" in
     echo '{"type":"ready"}'
     cat > /dev/null
     ;;
+  linger)
+    # Ignores the end of its input, like a worker still busy with its tail.
+    echo '{"type":"ready"}'
+    cat > /dev/null
+    exec sleep 30
+    ;;
   fail)
     echo '{"type":"error","message":"no model at /nowhere"}'
     exit 1

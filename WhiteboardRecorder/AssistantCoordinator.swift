@@ -80,6 +80,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private var pendingRing: LiveAudioRing?
     private var unavailableReason: String?
     private var live: Live?
+    /// The last worker, stopped but possibly not reaped yet; the next one
+    /// waits for it (`start(ring:llm:startedAt:)`).
+    private var stoppingTranscriber: VoxtralTranscriber?
 
     init(preferences: Preferences, whiteboardKeychain: KeychainStore, capture: CoreAudioCapture) {
         self.preferences = preferences
@@ -227,15 +230,16 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
         // Pump thread; the labeler has its own lock and touches no UI.
         transcriber.onLevels = { levels in labeler.add(levels) }
-        transcriber.onDelta = { [weak self] delta in
+        // `live` weakly: it owns the transcriber, which owns these closures.
+        transcriber.onDelta = { [weak self, weak live] delta in
             DispatchQueue.main.async {
-                guard let self, self.live === live else { return }
+                guard let self, let live, self.live === live else { return }
                 live.transcript.append(delta)
             }
         }
-        transcriber.onStateChange = { [weak self] state in
+        transcriber.onStateChange = { [weak self, weak live] state in
             DispatchQueue.main.async {
-                guard let self, self.live === live else { return }
+                guard let self, let live, self.live === live else { return }
                 switch state {
                 case .loading:
                     break
@@ -250,22 +254,51 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
 
         model.status = "Loading the speech model…"
+        refresh()
+
+        // One model in memory at a time: the last meeting's worker was
+        // stopped hard, but a new one must not load until it is gone.
+        guard let previous = stoppingTranscriber, previous.isWorkerAlive else {
+            launch(live)
+            return
+        }
+        live.tasks.append(Task { [weak self, weak live] in
+            for _ in 0..<50 where previous.isWorkerAlive {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard let self, let live, self.live === live else { return }
+            if previous.isWorkerAlive {
+                self.fail(live, detail: "The last meeting's speech worker is still stopping.")
+            } else {
+                self.launch(live)
+            }
+        })
+    }
+
+    private func launch(_ live: Live) {
+        stoppingTranscriber = nil
         do {
-            try transcriber.start(ring: ring)
+            try live.transcriber.start(ring: live.ring)
         } catch {
             fail(live, detail: "The transcription could not start (\(error)).")
             return
         }
 
+        let llm = live.llm
         let system = AssistantPrompts.system(analysisLanguage: preferences.analysisLanguage)
-        live.tasks.append(Task { [weak self] in
+        live.tasks.append(Task { [weak self, weak live] in
             do {
                 try await llm.start(system: system)
-                guard let self, self.live === live else { return }
+                guard let self, let live, self.live === live else {
+                    // The recording stopped (or the assistant failed) while
+                    // claude was starting: end what the start just spawned.
+                    llm.stop()
+                    return
+                }
                 live.llmReady = true
                 self.refresh()
             } catch {
-                guard let self, self.live === live else { return }
+                guard let self, let live, self.live === live else { return }
                 self.fail(live, detail: Self.describe(error))
             }
         })
@@ -284,9 +317,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             case let .showMessage(message):
                 model.answers.append(.init(time: Date(), action: label, text: message, isNote: true))
             case let .waitThenSend(seconds):
-                live.tasks.append(Task { [weak self] in
+                live.tasks.append(Task { [weak self, weak live] in
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                    guard let self, self.live === live else { return }
+                    guard let self, let live, self.live === live else { return }
                     self.dispatch(.promptWaitElapsed, label: label)
                 })
             case let .send(action):
@@ -303,20 +336,20 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let stream = live.llm.send(request)
         // Inherits the main actor: the stream yields on a background thread,
         // and each `await` resumes here on the main thread.
-        live.tasks.append(Task { [weak self] in
+        live.tasks.append(Task { [weak self, weak live] in
             do {
                 for try await chunk in stream {
-                    guard let self, self.live === live else { return }
+                    guard let self, let live, self.live === live else { return }
                     self.model.appendText(chunk, to: entry.id)
                 }
-                guard let self, self.live === live else { return }
+                guard let self, let live, self.live === live else { return }
                 if self.model.text(of: entry.id).isEmpty {
                     self.model.appendText("(no answer)", to: entry.id)
                 }
                 _ = live.session.handle(.answerFinished)
                 self.refresh()
             } catch {
-                guard let self, self.live === live else { return }
+                guard let self, let live, self.live === live else { return }
                 self.fail(live, detail: Self.describe(error))
             }
         })
@@ -377,10 +410,13 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.promptOpen = false
     }
 
+    /// Hard stops: the tail of the transcript and of an answer are thrown
+    /// away anyway, and the worker holds ~6 GB until it exits.
     private func tearDown(_ live: Live) {
         live.tasks.forEach { $0.cancel() }
         live.tasks.removeAll()
-        live.transcriber.stop()
+        live.transcriber.stop(grace: 0)
+        stoppingTranscriber = live.transcriber
         live.llm.stop()
     }
 

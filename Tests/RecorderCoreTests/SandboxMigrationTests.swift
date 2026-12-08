@@ -151,4 +151,43 @@ import Testing
         #expect(!fm.fileExists(atPath: f.support.path))
         #expect(f.defaults.bool(forKey: SandboxMigration.doneKey))
     }
+
+    @Test func theQueueStaysUntilEveryRecordingHasMoved() throws {
+        let f = try makeFixture()
+        defer { try? fm.removeItem(at: f.root) }
+        try write("audio", to: f.containerSupport.appendingPathComponent("Recordings/A.m4a"))
+        try write("[queue]", to: f.containerSupport.appendingPathComponent("pending-uploads.json"))
+        // A file where the Recordings folder should be: the recording cannot move.
+        try write("not a folder", to: f.support.appendingPathComponent("Recordings"))
+
+        f.migration.runIfNeeded()
+
+        // The queue would name a recording the new home does not have.
+        #expect(!fm.fileExists(atPath: f.support.appendingPathComponent("pending-uploads.json").path))
+        #expect(read(f.containerSupport.appendingPathComponent("pending-uploads.json")) == "[queue]")
+        #expect(!f.defaults.bool(forKey: SandboxMigration.doneKey))
+
+        try fm.removeItem(at: f.support.appendingPathComponent("Recordings"))
+        f.migration.runIfNeeded()
+        #expect(read(f.support.appendingPathComponent("Recordings/A.m4a")) == "audio")
+        #expect(read(f.support.appendingPathComponent("pending-uploads.json")) == "[queue]")
+        #expect(f.defaults.bool(forKey: SandboxMigration.doneKey))
+    }
+
+    @Test func aContainerThatCannotBeReadIsNotTakenForAbsent() throws {
+        let f = try makeFixture()
+        let library = f.containerData.appendingPathComponent("Library")
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: library.path)
+            try? fm.removeItem(at: f.root)
+        }
+        try write("audio", to: f.containerSupport.appendingPathComponent("Recordings/A.m4a"))
+        // What App Data protection looks like from here: EPERM/EACCES, not ENOENT.
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: library.path)
+
+        f.migration.runIfNeeded()
+
+        #expect(!f.defaults.bool(forKey: SandboxMigration.doneKey))
+    }
 }
+
