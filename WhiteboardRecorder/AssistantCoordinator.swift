@@ -208,7 +208,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             "UV_PYTHON_INSTALL_DIR=\(root.appendingPathComponent("python").path)",
             "UV_CACHE_DIR=\(root.appendingPathComponent("uv-cache").path)",
             "UV_PROJECT_ENVIRONMENT=\(installer.workerDirectory.appendingPathComponent(".venv").path)",
-            uv, "run", "--project", installer.workerDirectory.path,
+            // --frozen: run what the installer synced, never re-lock or
+            // reach the network at the start of a meeting.
+            uv, "run", "--frozen", "--project", installer.workerDirectory.path,
             "python", "voxtral_worker.py", "--model", installer.modelDirectory.path,
         ]
     }

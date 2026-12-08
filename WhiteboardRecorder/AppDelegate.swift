@@ -36,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // First, before the preferences, the upload queue or the stranded-
+        // recordings sweep read anything: the sandboxed versions kept all of
+        // it in their container.
+        SandboxMigration.forThisApp().runIfNeeded()
         let controller = MenuBarController()
         menuBarController = controller
         // Deferred so the status item is on screen before a modal alert can
