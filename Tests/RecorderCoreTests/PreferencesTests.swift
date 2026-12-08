@@ -81,3 +81,25 @@ private func makePreferences() -> Preferences {
     suite.set("editable", forKey: "lastSharingMode")
     #expect(Preferences(defaults: suite).lastSharingMode == "protected")
 }
+
+@Test func assistantIsOffByDefault() {
+    let preferences = makePreferences()
+    #expect(preferences.liveAssistantEnabled == false)
+    #expect(preferences.assistantBackend == "local-claude")
+    #expect(preferences.analysisLanguage == "fr")
+    #expect(Preferences.assistantBackends == ["local-claude", "api"])
+    #expect(KeychainStore.anthropicAccount == "anthropic-api-key")
+
+    preferences.liveAssistantEnabled = true
+    preferences.assistantBackend = "api"
+    preferences.analysisLanguage = "en"
+    #expect(preferences.liveAssistantEnabled)
+    #expect(preferences.assistantBackend == "api")
+    #expect(preferences.analysisLanguage == "en")
+}
+
+@Test func anUnknownBackendFallsBackToLocalClaude() {
+    let suite = UserDefaults(suiteName: "wbr-tests-\(UUID().uuidString)")!
+    suite.set("gpt", forKey: "assistantBackend")
+    #expect(Preferences(defaults: suite).assistantBackend == "local-claude")
+}

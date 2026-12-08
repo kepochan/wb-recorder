@@ -2,6 +2,10 @@ import Foundation
 import Security
 
 public struct KeychainStore {
+    /// The Anthropic key for the assistant's API backend, kept apart from the
+    /// Whiteboard key (default account `api-key`).
+    public static let anthropicAccount = "anthropic-api-key"
+
     public enum Failure: Error, Equatable {
         case unavailable(OSStatus)
         case failed(OSStatus)

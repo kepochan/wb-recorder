@@ -107,4 +107,49 @@ public final class Preferences {
         }
         set { defaults.set(newValue.path, forKey: "saveFolder") }
     }
+
+    // MARK: - Live assistant (experimental)
+
+    /// Off by default: it loads a 4.4 GB model and most of the GPU for the
+    /// length of a meeting. With it off, nothing of the assistant runs.
+    public var liveAssistantEnabled: Bool {
+        get { defaults.bool(forKey: "liveAssistantEnabled") }
+        set { defaults.set(newValue, forKey: "liveAssistantEnabled") }
+    }
+
+    /// `local-claude` (the user's Claude Code login) or `api` (an Anthropic key).
+    public var assistantBackend: String {
+        get {
+            let stored = defaults.string(forKey: "assistantBackend") ?? ""
+            return Self.assistantBackends.contains(stored) ? stored : "local-claude"
+        }
+        set { defaults.set(newValue, forKey: "assistantBackend") }
+    }
+
+    /// Language the Analyze answers are written in. Panic answers follow the
+    /// language being spoken instead, so this only drives Analyze.
+    public var analysisLanguage: String {
+        get { defaults.string(forKey: "analysisLanguage") ?? "fr" }
+        set { defaults.set(newValue, forKey: "analysisLanguage") }
+    }
+
+    public static let assistantBackends = ["local-claude", "api"]
+    public static let analysisLanguages = ["fr", "en", "ja"]
+
+    public static func assistantBackendName(_ backend: String) -> String {
+        switch backend {
+        case "local-claude": return "Claude on this Mac (Claude Code)"
+        case "api": return "Claude via the API"
+        default: return backend
+        }
+    }
+
+    public static func analysisLanguageName(_ code: String) -> String {
+        switch code {
+        case "fr": return "French"
+        case "en": return "English"
+        case "ja": return "Japanese"
+        default: return code
+        }
+    }
 }

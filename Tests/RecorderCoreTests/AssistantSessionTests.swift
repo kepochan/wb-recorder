@@ -1,0 +1,101 @@
+import Foundation
+import Testing
+@testable import RecorderCore
+
+@Suite struct AssistantSessionTests {
+    /// No delay and a fixed speaker, so the audio times below are the times the
+    /// words were spoken.
+    private func transcript(_ speaker: Speaker? = .me) -> MeetingTranscript {
+        MeetingTranscript(delay: 0) { _, _ in speaker }
+    }
+
+    @Test func promptNeedsTwoTapsAndWaitsOnePointFiveSeconds() {
+        let words = transcript()
+        let session = AssistantSession(transcript: words, now: { 0 })
+
+        #expect(session.handle(.promptTapped(at: 10)) == [.setPromptRecording(true)])
+        #expect(session.state == .promptOpen(since: 10))
+
+        words.append(TranscriptDelta(audioTime: 9, text: "before"))
+        words.append(TranscriptDelta(audioTime: 11, text: " what"))
+        words.append(TranscriptDelta(audioTime: 12, text: " now"))
+        #expect(session.handle(.promptTapped(at: 13)) == [.setPromptRecording(false), .waitThenSend(seconds: 1.5)])
+        #expect(!session.canRequest)
+
+        // Words spoken before the second tap but emitted during the wait count.
+        words.append(TranscriptDelta(audioTime: 12.8, text: " please"))
+        words.append(TranscriptDelta(audioTime: 14, text: " later"))
+        #expect(session.handle(.promptWaitElapsed) == [.send(.prompt(spoken: "[moi] what now please"))])
+        #expect(session.state == .answering)
+
+        #expect(session.handle(.answerFinished) == [])
+        #expect(session.state == .idle)
+        #expect(session.canRequest)
+    }
+
+    @Test func stoppingWithAnOpenPromptSendsNothing() {
+        let words = transcript()
+        let session = AssistantSession(transcript: words, now: { 0 })
+        _ = session.handle(.promptTapped(at: 1))
+        words.append(TranscriptDelta(audioTime: 2, text: "hello"))
+
+        #expect(session.handle(.recordingStopped) == [.setPromptRecording(false)])
+        #expect(session.state == .stopped)
+        // Nothing afterwards can send, not even a wait that was already scheduled.
+        #expect(session.handle(.promptTapped(at: 3)) == [])
+        #expect(session.handle(.promptWaitElapsed) == [])
+        #expect(session.handle(.panicTapped) == [])
+    }
+
+    @Test func stoppingDuringThePromptWaitSendsNothing() {
+        let session = AssistantSession(transcript: transcript(), now: { 0 })
+        _ = session.handle(.promptTapped(at: 1))
+        _ = session.handle(.promptTapped(at: 2))
+        #expect(session.handle(.recordingStopped) == [])
+        #expect(session.handle(.promptWaitElapsed) == [])
+    }
+
+    @Test func aTapWhileAnsweringIsIgnored() {
+        let words = transcript(.them)
+        words.append(TranscriptDelta(audioTime: 5, text: "We could open an office in Tokyo."))
+        let session = AssistantSession(transcript: words, now: { 30 })
+
+        #expect(session.handle(.panicTapped) == [.send(.panic(lastMinute: "[eux] We could open an office in Tokyo."))])
+        #expect(!session.canRequest)
+        #expect(!session.canTapPrompt)
+        #expect(session.handle(.panicTapped) == [])
+        #expect(session.handle(.analyzeTapped) == [])
+        #expect(session.handle(.promptTapped(at: 31)) == [])
+        #expect(session.state == .answering)
+
+        _ = session.handle(.answerFinished)
+        #expect(session.handle(.analyzeTapped) == [.send(.analyze(theirPassage: "We could open an office in Tokyo."))])
+    }
+
+    @Test func analyzeWithoutAnyThemPassageSaysSo() {
+        let words = transcript(.me)
+        words.append(TranscriptDelta(audioTime: 5, text: "Only me so far."))
+        let session = AssistantSession(transcript: words, now: { 10 })
+
+        #expect(session.handle(.analyzeTapped) == [.showMessage("Nothing from the others yet")])
+        #expect(session.state == .idle)
+    }
+
+    @Test func aPromptWithNothingHeardSendsNothing() {
+        let session = AssistantSession(transcript: transcript(), now: { 0 })
+        _ = session.handle(.promptTapped(at: 1))
+        _ = session.handle(.promptTapped(at: 2))
+        #expect(session.handle(.promptWaitElapsed) == [.showMessage("Nothing was heard between the two taps")])
+        #expect(session.state == .idle)
+    }
+
+    @Test func eachRequestCarriesOnlyTheTranscriptSinceTheLastOne() {
+        let words = transcript(.them)
+        let session = AssistantSession(transcript: words, now: { 0 })
+        words.append(TranscriptDelta(audioTime: 1, text: "one"))
+        #expect(session.takeNewTranscript() == "[eux] one")
+        #expect(session.takeNewTranscript() == "")
+        words.append(TranscriptDelta(audioTime: 1.5, text: " two"))
+        #expect(session.takeNewTranscript() == " two")
+    }
+}
