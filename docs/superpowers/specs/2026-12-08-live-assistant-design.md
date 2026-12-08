@@ -203,7 +203,9 @@ ajoutée au fil des demandes, elle n'est pas renvoyée à chaque fois.
 - « Claude sur la machine » suppose Claude Code installé et connecté.
   Lancement mesuré avec : `claude -p --input-format stream-json --output-format
   stream-json --verbose --include-partial-messages --tools "" --strict-mcp-config
-  --setting-sources "" --system-prompt <consigne>`.
+  --setting-sources "" --no-session-persistence --system-prompt <consigne>`
+  (`--no-session-persistence` : la transcription de la réunion n'est pas
+  enregistrée dans `~/.claude/projects` ni proposée par `claude --resume`).
 
 ## 6. Laissé au builder
 

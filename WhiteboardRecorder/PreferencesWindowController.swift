@@ -53,6 +53,12 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
     }
 
+    /// Install/Update rewrites the worker and its Python environment: not
+    /// while a recording may be running them.
+    func setRecording(_ recording: Bool) {
+        model.isRecording = recording
+    }
+
     /// SwiftUI lays out on the next turn, hence the hop.
     private func fitToContent() {
         DispatchQueue.main.async { [weak self] in

@@ -110,6 +110,8 @@ struct PreferencesView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(model.assistantInstalled ? "Update" : "Install…") { model.installAssistant() }
+                    .disabled(model.isRecording)
+                    .help(model.isRecording ? "Not available while recording." : "")
             }
         }
         if let error = model.installError {

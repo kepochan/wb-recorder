@@ -33,6 +33,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 @MainActor final class AssistantCoordinator {
     static let stoppedMessage = "Assistant stopped — the recording continues"
     static let unavailableMessage = "Assistant unavailable for this recording"
+    /// Silence after which an answer is given up (`LLMIdleTimeout`): idle, not
+    /// total, so a long answer that keeps streaming is never cut.
+    static let answerIdleTimeout: TimeInterval = 60
 
     /// Everything that belongs to one recording. Callbacks hold on to the
     /// instance they were made for and compare it with `live`: once the
@@ -44,10 +47,13 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let labeler: SharedSpeakerLabeler
         let transcript: MeetingTranscript
         let transcriber: VoxtralTranscriber
-        let llm: LLMClient
+        /// Replaced when a stalled claude turn forces a fresh session.
+        var llm: LLMClient
         let session: AssistantSession
         var transcriberRunning = false
         var llmReady = false
+        /// `uv sync` of an updated worker running before its launch.
+        var updatingWorker = false
         var tasks: [Task<Void, Never>] = []
 
         init(startedAt: Date, ring: LiveAudioRing, labeler: SharedSpeakerLabeler,
@@ -67,7 +73,6 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     }
 
     private let preferences: Preferences
-    private let whiteboardKeychain: KeychainStore
     private let anthropicKeychain = KeychainStore(account: KeychainStore.anthropicAccount)
     private let capture: CoreAudioCapture
     private let model = AssistantViewModel()
@@ -78,15 +83,16 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// Set by `prepareForCapture` for the recording about to start.
     private var wanted = false
     private var pendingRing: LiveAudioRing?
+    /// The bundled worker's dependencies changed since the last `uv sync`.
+    private var pendingWorkerSync = false
     private var unavailableReason: String?
     private var live: Live?
     /// Workers stopped but possibly not reaped yet; the next one waits for
     /// all of them (`start(ring:llm:startedAt:)`).
     private let stoppingTranscribers = StoppingWorkers<VoxtralTranscriber> { $0.isWorkerAlive }
 
-    init(preferences: Preferences, whiteboardKeychain: KeychainStore, capture: CoreAudioCapture) {
+    init(preferences: Preferences, capture: CoreAudioCapture) {
         self.preferences = preferences
-        self.whiteboardKeychain = whiteboardKeychain
         self.capture = capture
         model.onPrompt = { [weak self] in self?.dispatch(.promptTapped(at: self?.live?.elapsed ?? 0), label: "Prompt") }
         model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
@@ -115,14 +121,22 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     func prepareForCapture() {
         capture.liveTap = nil
         pendingRing = nil
+        pendingWorkerSync = false
         unavailableReason = nil
         wanted = preferences.liveAssistantEnabled
         guard wanted else { return }
 
-        guard makeInstaller().isInstalled else {
+        // Files only: no Keychain read (it can block on a prompt) before the
+        // capture starts.
+        guard AssistantInstaller.isInstalled() else {
             unavailableReason = "The speech model is not installed (Preferences → Experimental)."
             return
         }
+        // An app update may bring a new worker: a few small files, compared
+        // and copied here without the network. New dependencies are synced
+        // later, off the main thread, before the worker launches (`start`).
+        // A bundle missing a file keeps the installed copy, which ran before.
+        pendingWorkerSync = (try? makeInstaller().refreshWorker()) ?? false
         // A new ring per recording: one left over from the last meeting would
         // hold its audio and its frame counter.
         guard let ring = CoreAudioCapture.makeLiveTap() else {
@@ -137,6 +151,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     func captureFailedToStart() {
         capture.liveTap = nil
         pendingRing = nil
+        pendingWorkerSync = false
         wanted = false
     }
 
@@ -181,8 +196,10 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
     // MARK: - Starting
 
+    /// Without the Whiteboard key: here the installer only gives paths,
+    /// refreshes the worker and syncs it, it never downloads the model.
     private func makeInstaller() -> AssistantInstaller {
-        AssistantInstaller(baseURL: preferences.apiBaseURL, apiKey: whiteboardKeychain.read() ?? "")
+        AssistantInstaller(baseURL: preferences.apiBaseURL, apiKey: "")
     }
 
     private func makeLLM() -> LLMClient? {
@@ -253,17 +270,34 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             }
         }
 
+        let needsSync = pendingWorkerSync
+        pendingWorkerSync = false
+        live.updatingWorker = needsSync
         model.status = "Loading the speech model…"
         refresh()
 
         // One model in memory at a time: the last meeting's worker was
         // stopped hard, but a new one must not load until it is gone.
-        guard stoppingTranscribers.anyAlive else {
+        guard stoppingTranscribers.anyAlive || needsSync else {
             launch(live)
             return
         }
         let stopping = stoppingTranscribers
         live.tasks.append(Task { [weak self, weak live] in
+            // The capture already runs; the ring keeps the latest audio
+            // meanwhile. Cancelling this task (recording stopped) ends uv.
+            if needsSync {
+                do {
+                    try await installer.syncWorkerEnvironment()
+                } catch {
+                    guard let self, let live, self.live === live else { return }
+                    self.fail(live, detail: "Updating the speech worker failed. Press Update in Preferences → Experimental. (\(error))")
+                    return
+                }
+                guard let self, let live, self.live === live else { return }
+                live.updatingWorker = false
+                self.refresh()
+            }
             for _ in 0..<50 where stopping.anyAlive {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -284,25 +318,30 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             return
         }
 
+        startLLM(live)
+        refresh()
+    }
+
+    private func startLLM(_ live: Live) {
         let llm = live.llm
         let system = AssistantPrompts.system(analysisLanguage: preferences.analysisLanguage)
         live.tasks.append(Task { [weak self, weak live] in
             do {
                 try await llm.start(system: system)
-                guard let self, let live, self.live === live else {
-                    // The recording stopped (or the assistant failed) while
-                    // claude was starting: end what the start just spawned.
+                guard let self, let live, self.live === live, live.llm === llm else {
+                    // The recording stopped (or the assistant failed, or this
+                    // client was replaced) while it was starting: end what
+                    // the start just spawned.
                     llm.stop()
                     return
                 }
                 live.llmReady = true
                 self.refresh()
             } catch {
-                guard let self, let live, self.live === live else { return }
+                guard let self, let live, self.live === live, live.llm === llm else { return }
                 self.fail(live, detail: Self.describe(error))
             }
         })
-        refresh()
     }
 
     // MARK: - Buttons
@@ -330,10 +369,11 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     }
 
     private func send(_ action: AssistantAction, label: String, live: Live) {
+        let cursor = live.session.transcriptCursor
         let request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
         let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false)
         model.answers.append(entry)
-        let stream = live.llm.send(request)
+        let stream = LLMIdleTimeout.guarding(live.llm.send(request), idle: Self.answerIdleTimeout)
         // Inherits the main actor: the stream yields on a background thread,
         // and each `await` resumes here on the main thread.
         live.tasks.append(Task { [weak self, weak live] in
@@ -350,9 +390,41 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 self.refresh()
             } catch {
                 guard let self, let live, self.live === live else { return }
-                self.fail(live, detail: Self.describe(error))
+                if LLMError.endsAssistant(error) {
+                    self.fail(live, detail: Self.describe(error))
+                } else {
+                    self.answerFailed(live, entry: entry.id, error: error, transcriptCursor: cursor)
+                }
             }
         })
+    }
+
+    /// One answer failed (overloaded API, error result, stalled turn): say so
+    /// in that answer and give the buttons back. Only a missing or dead
+    /// backend ends the assistant (`LLMError.endsAssistant`).
+    private func answerFailed(_ live: Live, entry: UUID, error: Error, transcriptCursor: Int) {
+        let note = "(failed: \(Self.describe(error)))"
+        model.appendText(model.text(of: entry).isEmpty ? note : "\n" + note, to: entry)
+        // The transcript this request carried may never have reached the
+        // model: send it again with the next one.
+        live.session.rewindTranscript(to: transcriptCursor)
+        _ = live.session.handle(.answerFinished)
+        if (error as? LLMError) == .timedOut, live.llm is ClaudeCodeSession {
+            restartClaude(live)
+        }
+        refresh()
+    }
+
+    /// A stalled claude turn never sends its `result`, and the session
+    /// refuses every later request until it does: end that process and start
+    /// a fresh one. It remembers nothing, so the next request carries the
+    /// whole transcript again. Buttons wait for it ("Starting Claude…").
+    private func restartClaude(_ live: Live) {
+        live.llm.stop()
+        live.llmReady = false
+        live.llm = ClaudeCodeSession()
+        live.session.rewindTranscript(to: 0)
+        startLLM(live)
     }
 
     // MARK: - State
@@ -366,7 +438,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let ready = live.transcriberRunning && live.llmReady
         model.canRequest = ready && live.session.canRequest
         model.canTapPrompt = ready && live.session.canTapPrompt
-        if !live.transcriberRunning {
+        if live.updatingWorker {
+            model.status = "Updating the speech worker…"
+        } else if !live.transcriberRunning {
             model.status = "Loading the speech model…"
         } else if !live.llmReady {
             model.status = "Starting Claude…"
@@ -427,8 +501,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         case .notInstalled?: return "Claude Code was not found on this Mac (looked in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin)."
         case .notLoggedIn?: return "Claude Code is not logged in. Run `claude` in a terminal once."
         case .processDied?: return "The claude process stopped."
-        case let .http(status)?: return "The Anthropic API answered with HTTP \(status)."
+        case let .http(status)?: return "The Anthropic API answered with HTTP \(status)\(status == 429 || status == 529 ? " (busy, try again)" : "")."
         case .badResponse?: return "Claude's answer could not be read."
+        case .timedOut?: return "No answer from Claude for \(Int(answerIdleTimeout)) seconds."
         case nil: return error.localizedDescription
         }
     }

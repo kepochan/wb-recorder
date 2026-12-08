@@ -19,7 +19,7 @@
 - Model: `Voxtral-Mini-4B-Realtime-2602`, 8-bit affine, group size 64; `transcription_delay_ms = 1200`; decoder sliding window `2048` (`decoder.config.sliding_window` and each `layer.attention.sliding_window`); input mono float32 **16 kHz**, fed in **100 ms** blocks.
 - Python deps pinned exactly: `mlx-audio==0.6.8`, `mlx==0.32.5`; Python 3.12.
 - Speaker windows are **80 ms**; the Prompt button waits **1.5 s** after the second click before reading the transcript.
-- "Claude on this Mac" runs exactly: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --tools "" --strict-mcp-config --setting-sources "" --system-prompt <prompt>`, one process for the whole meeting.
+- "Claude on this Mac" runs exactly: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --system-prompt <prompt>`, one process for the whole meeting.
 - "Claude API" uses `POST https://api.anthropic.com/v1/messages` with `stream: true`, model `claude-opus-5-5` (the model the timings were measured with).
 - App Sandbox is turned **off** (a sandboxed child `claude` cannot read `~/.claude`).
 - The model is downloaded from the Whiteboard server at first activation (Task 7); it is never bundled. Show the Apache 2.0 notice and Mistral attribution in the preferences.

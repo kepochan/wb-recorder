@@ -96,15 +96,50 @@ and never in a file in this repository. It needs the scopes `recordings:read`,
 `recordings:write` and `notes:read`, and is created in Whiteboard under
 **Settings → API keys**.
 
-## Technical note: the sandbox
+## Experimental: live assistant
 
-The app keeps App Sandbox enabled (`com.apple.security.app-sandbox`). That is
-possible because CoreAudio *process taps*
-(`AudioHardwareCreateProcessTap`) — used here to capture system audio without a
-kernel extension — **work under App Sandbox**. Apple does not document this; it
-was verified before the rest of the capture was built on top of it.
+Off by default. **Preferences… → Experimental → Live assistant** opens, next
+to each recording, a small window that listens to the meeting as it happens:
+**Prompt** (tap before and after a question you are asked), **Panic** (what was
+just said, explained) and **Analyze** (where the meeting stands). Turning it on
+never affects the recording itself: if the assistant fails, it stops and says
+so, and the recording continues.
+
+- **Apple Silicon only**, and it uses about **6 GB of memory** and most of the
+  GPU while recording.
+- The speech model (4.4 GB) is **downloaded from Whiteboard** with your API key,
+  only when you press **Install…** (or **Update**, unavailable while
+  recording). Everything goes into
+  `~/Library/Application Support/WhiteboardRecorder/Assistant`; deleting that
+  folder uninstalls it.
+- Answers come from Claude, either **Claude on this Mac** (Claude Code
+  installed and logged in; the app runs `claude -p` without tools, MCP servers,
+  settings or saved sessions) or the **Anthropic API** with your own key, kept
+  in the Keychain.
+- The speech model is a modified version of
+  Voxtral by **Mistral AI**, licensed under the **Apache
+  License 2.0**.
+
+## Technical note: no sandbox
+
+Up to 1.2.0 the app ran under App Sandbox. It no longer does: the live
+assistant's child processes (`claude`, the Python speech worker) would inherit
+the sandbox and could not read Claude Code's login or the Python runtime. The
+app is distributed outside the App Store, so this costs nothing there. Capture
+is unchanged: CoreAudio *process taps* (`AudioHardwareCreateProcessTap`) record
+system audio without a kernel extension.
+
+On the first launch without the sandbox, the app moves its data once from the
+old container (`~/Library/Containers/<bundle id>/Data`) — queued uploads,
+recordings waiting to be sent, and preferences — into the regular `~/Library`.
+It never overwrites or deletes anything; whatever cannot be moved stays where
+it was and is retried at the next launch.
 
 ## Development
+
+Building the app needs [uv](https://docs.astral.sh/uv/) (`brew install uv`):
+a build phase bundles it with the live assistant's worker sources
+(`scripts/bundle-assistant.sh`), and the build fails without it.
 
 ```bash
 swift test          # the business logic (RecorderCore), without Xcode

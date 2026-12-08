@@ -29,6 +29,8 @@ final class PreferencesModel: ObservableObject {
     /// Non-nil while the install runs: the fraction of the model downloaded.
     @Published var installProgress: Double?
     @Published var installError: String?
+    /// Install/Update is refused while recording (set by the menu bar).
+    @Published var isRecording = false
 
     private let preferences: Preferences
     private let keychain: KeychainStore
@@ -55,7 +57,7 @@ final class PreferencesModel: ObservableObject {
         anthropicKey = anthropicKeychain.read() ?? ""
         assistantBackend = preferences.assistantBackend
         analysisLanguage = preferences.analysisLanguage
-        assistantInstalled = makeInstaller().isInstalled
+        assistantInstalled = AssistantInstaller.isInstalled()
         // The switch is only on when there is something to run: a model
         // removed by hand (or a newer version not yet fetched) turns it off.
         liveAssistantEnabled = preferences.liveAssistantEnabled && assistantInstalled
@@ -159,7 +161,7 @@ final class PreferencesModel: ObservableObject {
     /// server plus a Python environment, never fetched behind the user's back.
     /// Keeps running if the window is closed (the model outlives it).
     func installAssistant() {
-        guard installProgress == nil else { return }
+        guard installProgress == nil, !isRecording else { return }
         guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || keychain.read() != nil else {
             installError = "Enter your Whiteboard API key first: the model is downloaded from Whiteboard."
             return

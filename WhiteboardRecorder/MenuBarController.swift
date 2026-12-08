@@ -29,7 +29,7 @@ import UniformTypeIdentifiers
     private var activityObserver: AnyCancellable?
     /// Experimental; with the switch off it only keeps the capture's ring nil.
     private(set) lazy var assistant = AssistantCoordinator(
-        preferences: preferences, whiteboardKeychain: keychain, capture: capture)
+        preferences: preferences, capture: capture)
 
     private var client: WhiteboardClient {
         WhiteboardClient(baseURL: preferences.apiBaseURL, apiKey: { [keychain] in keychain.read() })
@@ -339,6 +339,11 @@ import UniformTypeIdentifiers
 
     // MARK: - Helpers
 
+    private var isRecording: Bool {
+        if case .recording = flow.state { return true }
+        return false
+    }
+
     /// The flow knows whether a meeting is being recorded or configured; the
     /// queue knows whether an earlier one is still on its way. Recording wins.
     private func refreshIcon() {
@@ -349,6 +354,7 @@ import UniformTypeIdentifiers
         case .idle, .failed: state = uploads.activity == .idle ? .idle : .uploading
         }
         statusItem.button?.image = StatusIcon.image(for: state)
+        preferencesWindow?.setRecording(isRecording)
     }
 
     private func requestMicrophoneAccess(_ completion: @escaping (Bool) -> Void) {
@@ -437,6 +443,7 @@ import UniformTypeIdentifiers
     func presentPreferences(onClose: (() -> Void)? = nil) {
         let controller = preferencesWindow ?? PreferencesWindowController(preferences: preferences, keychain: keychain)
         preferencesWindow = controller
+        controller.setRecording(isRecording)
         controller.show(onClose: onClose)
     }
 
