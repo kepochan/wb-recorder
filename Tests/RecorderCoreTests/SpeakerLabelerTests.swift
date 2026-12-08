@@ -57,4 +57,15 @@ struct SpeakerLabelerTests {
         #expect(l.label(from: 0, to: 0.8) == nil)       // dropped
         #expect(l.label(from: 7_000, to: 7_000.8) == .them)
     }
+
+    @Test func infiniteOrHugeBoundsDoNotTrap() {
+        var l = labeler()
+        l.add((0..<10).map { level(window: $0, mic: 0.3, system: 0.1) })
+        #expect(l.label(from: 0, to: .infinity) == .them)
+        #expect(l.label(from: 0, to: 1e300) == .them)
+        #expect(l.label(from: -.infinity, to: 0.8) == .them)
+        #expect(l.label(from: 1e300, to: .infinity) == nil)
+        #expect(l.label(from: .nan, to: 1) == nil)
+        #expect(l.label(from: 0, to: .nan) == nil)
+    }
 }

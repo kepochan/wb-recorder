@@ -73,9 +73,14 @@ public struct SpeakerLabeler {
     /// nil for silence. Also nil until system audio has been seen once: in
     /// person it stays silent and everything would be wrongly "moi".
     public func label(from: TimeInterval, to: TimeInterval) -> Speaker? {
-        guard sawSystemAudio, to > from else { return nil }
-        let start = max(Int((from / windowSeconds).rounded(.down)), firstIndex)
-        let end = min(Int((to / windowSeconds).rounded(.up)), firstIndex + mic.count)
+        guard sawSystemAudio, !from.isNaN, !to.isNaN, to > from else { return nil }
+        // Clamp in seconds before converting: Int(.infinity) or Int(1e300)
+        // traps, and a bad passage timestamp must not crash the app.
+        let lo = max(from, 0)
+        let hi = min(to, Double(firstIndex + mic.count) * windowSeconds)
+        guard lo < hi else { return nil }
+        let start = max(Int((lo / windowSeconds).rounded(.down)), firstIndex)
+        let end = min(Int((hi / windowSeconds).rounded(.up)), firstIndex + mic.count)
         guard start < end else { return nil }
         var them = 0, me = 0
         for index in start..<end {
