@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -42,7 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SandboxMigration.forThisApp().runIfNeeded()
         // A crash or force quit can leave the last meeting's live file behind.
         do { try LiveMeetingFile().remove() } catch {
-            NSLog("Could not remove the stale live meeting file: \(error.localizedDescription)")
+            Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "live-file")
+                .error("Could not remove the stale live meeting file: \(error.localizedDescription, privacy: .public)")
         }
         let controller = MenuBarController()
         menuBarController = controller

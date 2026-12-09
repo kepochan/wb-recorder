@@ -58,6 +58,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         var tasks: [Task<Void, Never>] = []
         /// A failed write of the live file is logged once per meeting.
         var liveFileErrorLogged = false
+        /// The inputs of the last successful write of the live file.
+        var writtenTranscript: String?
+        var writtenExchanges: [AssistantExchange]?
 
         init(startedAt: Date, ring: LiveAudioRing, labeler: SharedSpeakerLabeler,
              transcript: MeetingTranscript, transcriber: VoxtralTranscriber, llm: LLMClient) {
@@ -335,17 +338,24 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         })
     }
 
-    /// Rewrites the live file every 2 s (it only touches the disk when the
-    /// content changed). Cancelled by `tearDown`, before the file is removed.
+    /// Checks every 2 s and rewrites the live file only when the transcript or
+    /// the exchanges changed (so "updated" moves only with new content and a
+    /// quiet meeting causes no disk write). Cancelled by `tearDown`, before the file is removed.
     private func startLiveFile(_ live: Live) {
         live.tasks.append(Task { [weak self, weak live] in
             while !Task.isCancelled {
                 guard let self, let live, self.live === live else { return }
-                let content = LiveMeetingFile.markdown(startedAt: live.startedAt, updatedAt: Date(),
-                                                       transcript: live.transcript.rendered(),
-                                                       exchanges: self.exchanges.snapshot())
+                let transcript = live.transcript.rendered()
+                let exchanges = self.exchanges.snapshot()
                 do {
-                    try self.liveFile.update(content)
+                    if transcript != live.writtenTranscript || exchanges != live.writtenExchanges {
+                        try self.liveFile.update(LiveMeetingFile.markdown(
+                            startedAt: live.startedAt, updatedAt: Date(),
+                            transcript: transcript, exchanges: exchanges))
+                        // Only after a successful write: a failed one retries next tick.
+                        live.writtenTranscript = transcript
+                        live.writtenExchanges = exchanges
+                    }
                 } catch {
                     if !live.liveFileErrorLogged {
                         live.liveFileErrorLogged = true
