@@ -130,8 +130,24 @@ import Testing
         let tags = try #require(try body(post)["tags"] as? [[String: String]])
         #expect(tags == [["label": "meeting", "color": "green"]])
         #expect(events.warnings.count == 1)
-        #expect(events.warnings.first?.contains("saved without the assistant tag") == true)
+        #expect(events.warnings.first?.contains("created without the assistant tag") == true)
         #expect(events.published.count == 1)
+    }
+
+    @Test func theAssistantTagIsFoundWhateverItsCase() async throws {
+        let session = FakeSession()
+        session.script = [.status(200, #"[{"label":"meeting","color":"green"},{"label":"Assistant","color":"blue"}]"#),
+                          .status(201, "{}")]
+        let events = Events()
+        let publisher = publisher(session, events: events)
+
+        publisher.enqueue(note())
+        await publisher.waitUntilIdle()
+
+        let post = try #require(posts(session).first)
+        let tags = try #require(try body(post)["tags"] as? [[String: String]])
+        #expect(tags == [["label": "meeting", "color": "green"], ["label": "Assistant", "color": "blue"]])
+        #expect(events.warnings.isEmpty)
     }
 
     @Test func aMissingAssistantTagGoesToItsOwnCallbackWhenSet() async throws {
@@ -147,7 +163,7 @@ import Testing
 
         #expect(events.warnings.isEmpty)
         #expect(tagWarnings.warnings.count == 1)
-        #expect(tagWarnings.warnings.first?.contains("saved without the assistant tag") == true)
+        #expect(tagWarnings.warnings.first?.contains("created without the assistant tag") == true)
     }
 
     @Test func aTransientFailureIsRetriedWithBackoff() async throws {
@@ -208,6 +224,23 @@ import Testing
         #expect(onDisk().isEmpty)
     }
 
+    @Test func aPausedQueueSaysItHasNotesWaiting() async throws {
+        let offline = FakeSession()
+        offline.script = Array(repeating: .failure(.notConnectedToInternet), count: 4)
+        let publisher = publisher(offline, events: Events())
+        #expect(!publisher.hasPending)
+        publisher.enqueue(note())
+        await publisher.waitUntilIdle()
+        #expect(publisher.hasPending)
+
+        // The app's retry (network back, wake, slow timer) is a plain resume().
+        offline.script = [.status(200, Self.tagsBody), .status(201, "{}")]
+        publisher.resume()
+        await publisher.waitUntilIdle()
+        #expect(!publisher.hasPending)
+        #expect(onDisk().isEmpty)
+    }
+
     @Test func aDeadSlugLookupPausesInsteadOfLoopingForever() async throws {
         let session = FakeSession()
         session.script = [.status(200, Self.tagsBody)]
@@ -245,6 +278,21 @@ import Testing
         #expect(try Data(contentsOf: copy) == garbage)
         #expect(events.warnings.count == 1)
         #expect(events.warnings.first?.contains(copy.lastPathComponent) == true)
+    }
+
+    @Test func anUnreadableStoreIsSetAsideOnlyOnce() async throws {
+        try Data("{ not json".utf8).write(to: storeURL)
+        let events = Events()
+        let first = publisher(FakeSession(), events: events)
+        first.resume()
+        await first.waitUntilIdle()
+        let second = publisher(FakeSession(), events: events)
+        second.resume()
+        await second.waitUntilIdle()
+
+        #expect(try corruptCopies().count == 1)
+        #expect(events.warnings.count == 1)
+        #expect(onDisk().isEmpty)
     }
 
     @Test func aDroppedEntryIsSetAsideBeforeTheNextSave() async throws {

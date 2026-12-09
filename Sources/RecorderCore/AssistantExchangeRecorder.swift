@@ -68,6 +68,9 @@ extension AssistantNote {
             .map { $0 == "/" || $0 == ":" ? "-" : $0 }
             .prefix(150))
         if stem.allSatisfy({ $0 == "." }) { stem = "Meeting" }
+        // A leading "." would make a hidden file the user never sees.
+        let dots = stem.prefix { $0 == "." }.count
+        if dots > 0 { stem = String(repeating: "-", count: dots) + stem.dropFirst(dots) }
         var candidate = folder.appendingPathComponent("\(stem) — assistant.md")
         var index = 2
         while fileExists(candidate) {

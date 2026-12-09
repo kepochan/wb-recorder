@@ -46,9 +46,9 @@ private func ex(_ h: Int, _ m: Int, _ action: String, spoken: String? = nil,
     let md = AssistantNote.markdown(title: "Daily", meetingSlug: nil, startedAt: date(14, 30), exchanges: [], timeZone: utc)
     #expect(!md.contains("[["))
     #expect(AssistantNote.slug(meetingSlug: nil, title: "Daily 2026-12-09", startedAt: date(14, 30), attempt: 1, timeZone: utc)
-            == "daily-2026-12-09-1430-assistant")
+            == "daily-2026-12-09-20261209-1430-assistant")
     #expect(AssistantNote.slug(meetingSlug: nil, title: "Daily", startedAt: date(14, 30), attempt: 3, timeZone: utc)
-            == "daily-1430-assistant-3")
+            == "daily-20261209-1430-assistant-3")
 }
 
 @Test func theFallbackSlugIsAlwaysValid() {
@@ -58,8 +58,8 @@ private func ex(_ h: Int, _ m: Int, _ action: String, spoken: String? = nil,
         #expect(s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") })
         #expect(!s.hasPrefix("-") && !s.contains("--"))
     }
-    #expect(AssistantNote.slug(meetingSlug: nil, title: "Réunion café", startedAt: date(9, 5), attempt: 1, timeZone: utc) == "reunion-cafe-0905-assistant")
-    #expect(AssistantNote.slug(meetingSlug: nil, title: "定例会議", startedAt: date(9, 5), attempt: 1, timeZone: utc) == "meeting-0905-assistant")
+    #expect(AssistantNote.slug(meetingSlug: nil, title: "Réunion café", startedAt: date(9, 5), attempt: 1, timeZone: utc) == "reunion-cafe-20261209-0905-assistant")
+    #expect(AssistantNote.slug(meetingSlug: nil, title: "定例会議", startedAt: date(9, 5), attempt: 1, timeZone: utc) == "meeting-20261209-0905-assistant")
 }
 
 @Test func aLongOrOddMeetingSlugStillGivesAValidSlug() {
@@ -76,5 +76,14 @@ private func ex(_ h: Int, _ m: Int, _ action: String, spoken: String? = nil,
     }
     // A slug the server would not accept never leaks through: fall back to the title-based form.
     #expect(AssistantNote.slug(meetingSlug: "Réunion Café", title: "Daily", startedAt: date(9, 5), attempt: 1, timeZone: utc)
-            == "daily-0905-assistant")
+            == "daily-20261209-0905-assistant")
+}
+
+@Test func theFallbackSlugOfARecurringMeetingDiffersFromDayToDay() {
+    // Same title, same time, the next day: yesterday's note must not pass for today's.
+    let today = AssistantNote.slug(meetingSlug: nil, title: "Daily", startedAt: date(14, 30), attempt: 1, timeZone: utc)
+    let tomorrow = AssistantNote.slug(meetingSlug: nil, title: "Daily", startedAt: date(14, 30).addingTimeInterval(86_400),
+                                      attempt: 1, timeZone: utc)
+    #expect(today == "daily-20261209-1430-assistant")
+    #expect(tomorrow == "daily-20261210-1430-assistant")
 }

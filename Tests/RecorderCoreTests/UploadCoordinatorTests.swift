@@ -176,14 +176,19 @@ private func pauseFirstUpload(_ session: FakeSession, _ coordinator: UploadCoord
 }
 
 @MainActor @Test func aMissingFileIsDroppedAtLaunch() throws {
+    let exchange = AssistantExchange(time: uploadTestDate, action: "Prompt", spoken: "next?", answer: "Ship it.", failed: false)
     let directory = makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     try PendingUploadStore(fileURL: directory.appendingPathComponent("pending.json"))
-        .save([PendingUpload(fileName: "gone.m4a", size: 10, configuration: uploadTestConfiguration())])
+        .save([PendingUpload(fileName: "gone.m4a", size: 10, configuration: uploadTestConfiguration(),
+                             assistantExchanges: [exchange])])
     let session = FakeSession()
     let coordinator = makeCoordinator(session, in: directory)
 
-    #expect(coordinator.resumeAfterLaunch() == ["Daily"])
+    // Handed back whole, so the app can still save the assistant's answers.
+    let dropped = coordinator.resumeAfterLaunch()
+    #expect(dropped.map(\.configuration.title) == ["Daily"])
+    #expect(dropped.first?.assistantExchanges == [exchange])
     #expect(coordinator.queue.isEmpty)
     #expect(coordinator.task == nil)
     #expect(session.calls.isEmpty)

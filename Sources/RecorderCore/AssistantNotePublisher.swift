@@ -91,6 +91,10 @@ public final class AssistantNotePublisher: @unchecked Sendable {
         if let warning = loaded.warning { pendingWarnings.append(warning) }
     }
 
+    /// Notes still owed to Whiteboard, sending or paused. The app polls it to
+    /// retry a paused queue now and then.
+    public var hasPending: Bool { lock.withLock { !queue.isEmpty } }
+
     /// Written to disk before any network call, then sent.
     public func enqueue(_ note: PendingAssistantNote) {
         let failure = lock.withLock {
@@ -101,8 +105,9 @@ public final class AssistantNotePublisher: @unchecked Sendable {
         resume()
     }
 
-    /// Sends what is queued: at launch, after each completed upload, or after a
-    /// pause. Does nothing while already sending.
+    /// Sends what is queued: at launch, after each completed upload, and to
+    /// retry a pause (network back, wake, a slow timer). Does nothing while
+    /// already sending.
     public func resume() {
         let warnings = lock.withLock {
             defer { pendingWarnings = [] }
@@ -178,7 +183,7 @@ public final class AssistantNotePublisher: @unchecked Sendable {
                 }
             } catch where APIError.isTransient(error) {
                 failures += 1
-                // Left on disk; the next `resume()` (launch, next upload) retries.
+                // Left on disk; the next `resume()` (launch, upload, network, wake, timer) retries.
                 if failures >= Self.maxTransientFailures { return .paused }
                 await sleep(.seconds(1 << (failures - 1)))
             } catch {
@@ -204,13 +209,14 @@ public final class AssistantNotePublisher: @unchecked Sendable {
             // whether the note itself is acceptable.
             known = []
         }
-        guard let assistant = known.first(where: { $0.label == "assistant" }) else {
-            // Said before the POST: the note goes out tagged "meeting" only.
-            (onMissingTag ?? onWarning)?("The assistant note for “\(note.title)” is saved without the assistant tag: "
+        // Whatever its case: the workspace's own label and colour are sent back.
+        guard let assistant = known.first(where: { $0.label.lowercased() == "assistant" }) else {
+            // Said before the POST: the note will go out tagged "meeting" only.
+            (onMissingTag ?? onWarning)?("The assistant note for “\(note.title)” will be created without the assistant tag: "
                 + "create an “assistant” tag in Whiteboard.")
             return [meeting]
         }
-        return [meeting, Tag(label: "assistant", color: assistant.color)]
+        return [meeting, Tag(label: assistant.label, color: assistant.color)]
     }
 
     private func refuse(_ note: PendingAssistantNote, reason: String) {
@@ -258,7 +264,7 @@ public final class AssistantNotePublisher: @unchecked Sendable {
 
     /// Entry by entry, as for uploads: one that no longer decodes must not
     /// take the others down with it. Whatever cannot be read is copied aside
-    /// before the first save overwrites it: those are the user's exchanges.
+    /// before the store is rewritten: those are the user's exchanges.
     private static func load(_ url: URL) -> (notes: [PendingAssistantNote], warning: String?) {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return ([], nil) }
         let entries = try? decoder.decode([FailableEntry].self, from: data)
@@ -269,6 +275,9 @@ public final class AssistantNotePublisher: @unchecked Sendable {
             .appendingPathExtension("corrupt-\(stamp)").appendingPathExtension("json")
         do {
             try data.write(to: aside, options: .withoutOverwriting)
+            // Once copied aside, the store is rewritten with what survived (maybe
+            // nothing), or every launch would copy it aside and say so again.
+            try? encoder.encode(notes).write(to: url, options: .atomic)
             return (notes, "Some assistant notes waiting to be sent could not be read. "
                 + "The file was kept as \(aside.lastPathComponent) in \(aside.deletingLastPathComponent().path).")
         } catch {

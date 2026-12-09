@@ -106,6 +106,17 @@ private let t0 = Date(timeIntervalSince1970: 1_000_000)
     #expect(dotted.lastPathComponent == "Meeting — assistant.md")
 }
 
+@Test func theMarkdownFileIsNeverHidden() {
+    let folder = URL(fileURLWithPath: "/tmp/notes")
+    for title in [".plan", " ..retro", "...and then"] {
+        let url = AssistantNote.markdownFileURL(in: folder, title: title, fileExists: { _ in false })
+        #expect(!url.lastPathComponent.hasPrefix("."))
+        #expect(url.deletingLastPathComponent().path == "/tmp/notes")
+    }
+    #expect(AssistantNote.markdownFileURL(in: folder, title: ".plan", fileExists: { _ in false })
+        .lastPathComponent == "-plan — assistant.md")
+}
+
 // MARK: - Writing the exchanges beside the audio
 
 private func scratchFolder() throws -> URL {

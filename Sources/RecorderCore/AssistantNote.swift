@@ -60,9 +60,11 @@ public enum AssistantNote {
             base = String(meetingSlug.prefix(room)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         }
         if base.isEmpty {
-            // No usable meeting slug: derive a valid, mostly-unique one from title + start time.
+            // No usable meeting slug: derive a valid, mostly-unique one from title + start date and time.
+            // The date matters: a recurring "Daily" at 14:30 would otherwise find yesterday's note
+            // under today's slug, take it for its own, and drop today's answers.
             let stem = String(ascii(title).prefix(200)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-            let time = formatter("HHmm", timeZone).string(from: startedAt)
+            let time = formatter("yyyyMMdd-HHmm", timeZone).string(from: startedAt)
             base = (stem.isEmpty ? "meeting" : stem) + "-" + time
         }
         return base + suffix

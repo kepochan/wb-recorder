@@ -131,9 +131,10 @@ public final class UploadCoordinator: ObservableObject {
         resume()
     }
 
-    /// At launch: drops the entries whose file has gone and returns their
-    /// titles so the app can say so, then picks the queue up where it stopped.
-    public func resumeAfterLaunch() -> [String] {
+    /// At launch: drops the entries whose file has gone and returns them whole,
+    /// so the app can say so and keep their assistant exchanges, then picks
+    /// the queue up where it stopped.
+    public func resumeAfterLaunch() -> [PendingUpload] {
         let missing = queue.filter { !FileManager.default.fileExists(atPath: $0.fileURL(in: directory).path) }
         if !missing.isEmpty {
             let missingIDs = Set(missing.map(\.id))
@@ -144,7 +145,7 @@ public final class UploadCoordinator: ObservableObject {
             notify?("Resuming upload", "“\(head.configuration.title)” continues where it stopped.")
         }
         pump()
-        return missing.map(\.configuration.title)
+        return missing
     }
 
     /// At quit. What was sent stays sent, and the queue is already on disk.
