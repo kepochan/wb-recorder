@@ -66,6 +66,11 @@ public final class AssistantNotePublisher: @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [PendingAssistantNote]
     private var task: Task<Void, Never>?
+    /// Said at the next `resume()`: the callbacks are not set yet when `init`
+    /// finds something to say.
+    private var pendingWarnings: [String] = []
+    /// One warning per run of failed saves, not one per save.
+    private var saveFailing = false
 
     public static var defaultStoreURL: URL {
         RecordingStorage.directory.deletingLastPathComponent()
@@ -77,21 +82,29 @@ public final class AssistantNotePublisher: @unchecked Sendable {
         self.client = client
         self.storeURL = storeURL
         self.sleep = sleep
-        self.queue = Self.load(storeURL)
+        let loaded = Self.load(storeURL)
+        self.queue = loaded.notes
+        if let warning = loaded.warning { pendingWarnings.append(warning) }
     }
 
     /// Written to disk before any network call, then sent.
     public func enqueue(_ note: PendingAssistantNote) {
-        lock.withLock {
+        let failure = lock.withLock {
             queue.append(note)
-            save()
+            return save()
         }
+        warn(failure)
         resume()
     }
 
     /// Sends what is queued: at launch, after each completed upload, or after a
     /// pause. Does nothing while already sending.
     public func resume() {
+        let warnings = lock.withLock {
+            defer { pendingWarnings = [] }
+            return pendingWarnings
+        }
+        warnings.forEach { onWarning?($0) }
         lock.withLock {
             guard task == nil, !queue.isEmpty else { return }
             // Assigned under the lock, so the task cannot clear it first.
@@ -142,9 +155,12 @@ public final class AssistantNotePublisher: @unchecked Sendable {
                     onPublished?(created)
                     return .done
                 case .slugTaken:
-                    failures = 0
                     // Ours: the 201 of an earlier try was lost on the way back.
-                    if try await client.noteIsMine(slug: slug) {
+                    let mine = try await client.noteIsMine(slug: slug)
+                    // Only now has the server really answered: resetting on the
+                    // 409 alone would loop forever on a lookup that keeps failing.
+                    failures = 0
+                    if mine {
                         remove(note.id)
                         onPublished?(slug)
                         return .done
@@ -197,34 +213,62 @@ public final class AssistantNotePublisher: @unchecked Sendable {
     }
 
     private func remove(_ id: UUID) {
-        lock.withLock {
+        warn(lock.withLock {
             queue.removeAll { $0.id == id }
-            save()
-        }
+            return save()
+        })
     }
 
     private func update(_ note: PendingAssistantNote) {
-        lock.withLock {
-            guard let index = queue.firstIndex(where: { $0.id == note.id }) else { return }
+        warn(lock.withLock {
+            guard let index = queue.firstIndex(where: { $0.id == note.id }) else { return nil }
             queue[index] = note
-            save()
-        }
+            return save()
+        })
+    }
+
+    /// Outside the lock: a callback that calls back in must not deadlock.
+    private func warn(_ message: String?) {
+        if let message { onWarning?(message) }
     }
 
     // MARK: - Store
 
-    /// Called with the lock held. A failed save leaves the previous file; at
-    /// worst a relaunch retries a note whose slug check then finds it ours.
-    private func save() {
-        try? Self.encoder.encode(queue).write(to: storeURL, options: .atomic)
+    /// Called with the lock held; returns the warning to give once unlocked.
+    /// The queue stays in memory and keeps going, but a quit now would lose
+    /// what the file lacks, so the user is told — once per run of failures.
+    private func save() -> String? {
+        do {
+            try Self.encoder.encode(queue).write(to: storeURL, options: .atomic)
+            saveFailing = false
+            return nil
+        } catch {
+            defer { saveFailing = true }
+            return saveFailing ? nil
+                : "The assistant notes waiting to be sent could not be saved to \(storeURL.path): "
+                    + "\(error.localizedDescription). They are kept until the app quits."
+        }
     }
 
     /// Entry by entry, as for uploads: one that no longer decodes must not
-    /// take the others down with it.
-    private static func load(_ url: URL) -> [PendingAssistantNote] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        let entries = (try? decoder.decode([FailableEntry].self, from: data)) ?? []
-        return entries.compactMap(\.note)
+    /// take the others down with it. Whatever cannot be read is copied aside
+    /// before the first save overwrites it: those are the user's exchanges.
+    private static func load(_ url: URL) -> (notes: [PendingAssistantNote], warning: String?) {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return ([], nil) }
+        let entries = try? decoder.decode([FailableEntry].self, from: data)
+        let notes = entries?.compactMap(\.note) ?? []
+        guard entries == nil || notes.count < entries!.count else { return (notes, nil) }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let aside = url.deletingPathExtension()
+            .appendingPathExtension("corrupt-\(stamp)").appendingPathExtension("json")
+        do {
+            try data.write(to: aside, options: .withoutOverwriting)
+            return (notes, "Some assistant notes waiting to be sent could not be read. "
+                + "The file was kept as \(aside.lastPathComponent) in \(aside.deletingLastPathComponent().path).")
+        } catch {
+            return (notes, "Some assistant notes waiting to be sent could not be read, "
+                + "and \(url.path) could not be copied aside: \(error.localizedDescription).")
+        }
     }
 
     private struct FailableEntry: Decodable {
