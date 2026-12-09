@@ -99,7 +99,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.onPrompt = { [weak self] in self?.dispatch(.promptTapped(at: self?.live?.elapsed ?? 0), label: "Prompt") }
         model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
         model.onAnalyze = { [weak self] in self?.dispatch(.analyzeTapped, label: "Analyze") }
-        model.onTyped = { [weak self] text in self?.dispatch(.typedPromptSubmitted(text), label: "Prompt") }
+        model.onTyped = { [weak self] text in
+            self?.dispatch(.typedPromptSubmitted(text), label: "Prompt") ?? false
+        }
     }
 
     /// True while the window belongs to the current recording, for the
@@ -358,9 +360,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
     // MARK: - Buttons
 
-    private func dispatch(_ event: AssistantSession.Event, label: String) {
-        guard let live else { return }
+    /// True when the event made a request go out.
+    @discardableResult
+    private func dispatch(_ event: AssistantSession.Event, label: String) -> Bool {
+        guard let live else { return false }
         let effects = live.session.handle(event)
+        var sent = false
         for effect in effects {
             switch effect {
             case let .setPromptRecording(open):
@@ -374,10 +379,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                     self.dispatch(.promptWaitElapsed, label: label)
                 })
             case let .send(action):
+                sent = true
                 send(action, label: label, live: live)
             }
         }
         refresh()
+        return sent
     }
 
     private func send(_ action: AssistantAction, label: String, live: Live) {

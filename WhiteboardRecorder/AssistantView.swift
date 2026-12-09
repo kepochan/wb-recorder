@@ -23,8 +23,8 @@ import SwiftUI
     var onPrompt: () -> Void = {}
     var onPanic: () -> Void = {}
     var onAnalyze: () -> Void = {}
-    /// Returns nothing: the text is cleared by the view once sent.
-    var onTyped: (String) -> Void = { _ in }
+    /// True when the request went out: only then does the view clear the field.
+    var onTyped: (String) -> Bool = { _ in false }
 
     /// Answers are kept for the meeting only.
     func reset() {
@@ -57,8 +57,7 @@ struct AssistantView: View {
 
     private func sendTyped() {
         guard canSendTyped else { return }
-        model.onTyped(typed)
-        typed = ""
+        if model.onTyped(typed) { typed = "" }
     }
 
     private static let timeFormat: DateFormatter = {
@@ -84,7 +83,7 @@ struct AssistantView: View {
                 TextField("Type a question for the assistant…", text: $typed, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
-                    .disabled(!model.canRequest)
+                    // Stays editable while Claude answers: only sending is gated.
                     // Return sends; Shift+Return falls through and adds a newline.
                     .onKeyPress(.return, phases: .down) { press in
                         guard !press.modifiers.contains(.shift) else { return .ignored }
