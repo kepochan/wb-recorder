@@ -186,6 +186,10 @@ struct ConfigurationView: View {
 
             tagsSection
 
+            if model.hasAssistantExchanges {
+                Toggle("Save the assistant's answers as a private note", isOn: $model.saveAssistantNote)
+            }
+
             HStack {
                 Button("Discard", role: .destructive, action: onCancel)
                 // The upload deletes the local file on success, so keeping a

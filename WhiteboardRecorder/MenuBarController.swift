@@ -30,6 +30,13 @@ import UniformTypeIdentifiers
     /// Experimental; with the switch off it only keeps the capture's ring nil.
     private(set) lazy var assistant = AssistantCoordinator(
         preferences: preferences, capture: capture)
+    /// The stopped recording's assistant exchanges, until the configuration
+    /// window confirms (they travel with the upload) or discards it.
+    private var finishedExchanges: [AssistantExchange] = []
+    /// Creates the private assistant notes once their meeting is uploaded.
+    /// Built after the sandbox migration (`startAssistantNotes`), callbacks
+    /// set before its first `resume()`.
+    private lazy var assistantNotes: AssistantNotePublisher = makeAssistantNotes()
 
     private var client: WhiteboardClient {
         WhiteboardClient(baseURL: preferences.apiBaseURL, apiKey: { [keychain] in keychain.read() })
@@ -199,8 +206,14 @@ import UniformTypeIdentifiers
                 do {
                     currentFileURL = try capture.stop()
                     assistant.recordingStopped()
+                    // Before the window opens: it offers the note only when
+                    // the assistant answered during this recording.
+                    finishedExchanges = assistant.takeExchanges()
                 } catch {
                     assistant.recordingStopped()
+                    // No upload follows a failed capture, so no note either.
+                    _ = assistant.takeExchanges()
+                    finishedExchanges = []
                     // stop() throws when the recording is not trustworthy. The
                     // error may still carry a partial file, which is kept as the
                     // current file so the user can rescue it via "Enregistrer…";
@@ -218,6 +231,7 @@ import UniformTypeIdentifiers
             case .discardFile:
                 if let url = currentFileURL { try? FileManager.default.removeItem(at: url) }
                 currentFileURL = nil
+                finishedExchanges = []
 
             case .moveFileToSaveFolder:
                 moveCurrentFileToSaveFolder()
@@ -252,8 +266,10 @@ import UniformTypeIdentifiers
             uploads: uploads,
             systemAudioAvailable: capture.isSystemAudioAvailable,
             deviceWatchArmed: capture.isDeviceWatchArmed,
-            onConfirm: { [weak self] configuration in
+            hasAssistantExchanges: !finishedExchanges.isEmpty,
+            onConfirm: { [weak self] configuration, saveAssistantNote in
                 guard let self else { return }
+                if !saveAssistantNote { self.finishedExchanges = [] }
                 self.apply(self.flow.handle(.configurationConfirmed(configuration)))
             },
             onCancel: { [weak self] in
@@ -269,13 +285,16 @@ import UniformTypeIdentifiers
     }
 
     private func enqueueUpload(_ configuration: RecordingConfiguration) {
+        let exchanges = finishedExchanges
+        finishedExchanges = []
         guard let fileURL = currentFileURL else {
             configurationWindow?.close()
             showAlert(title: "Upload failed", message: APIError.fileMissing.message)
             return
         }
         do {
-            let id = try uploads.enqueue(fileURL: fileURL, configuration: configuration)
+            let id = try uploads.enqueue(fileURL: fileURL, configuration: configuration,
+                                         assistantExchanges: exchanges.isEmpty ? nil : exchanges)
             // The queue owns the file now; the next recording gets its own.
             currentFileURL = nil
             notifications.requestAuthorizationIfNeeded()
@@ -294,8 +313,19 @@ import UniformTypeIdentifiers
         coordinator.notify = { [notifications] title, body in
             notifications.post(title: title, body: body)
         }
-        coordinator.onCompleted = { [weak self] upload, _ in
-            guard let self, self.configurationWindow?.uploadID == upload.id else { return }
+        coordinator.onCompleted = { [weak self] upload, recording in
+            guard let self else { return }
+            // The meeting is uploaded whatever happens to its assistant note.
+            if let exchanges = upload.assistantExchanges, !exchanges.isEmpty {
+                self.assistantNotes.enqueue(PendingAssistantNote(
+                    workspaceID: upload.configuration.workspaceID,
+                    title: upload.configuration.title,
+                    startedAt: upload.configuration.recordedAt,
+                    meetingSlug: recording?.noteSlug,
+                    exchanges: exchanges))
+                self.assistantNotes.resume()
+            }
+            guard self.configurationWindow?.uploadID == upload.id else { return }
             self.configurationWindow?.showUploadSucceeded()
         }
         coordinator.onFailed = { [weak self] upload, failure in
@@ -311,6 +341,64 @@ import UniformTypeIdentifiers
             }
         }
         return coordinator
+    }
+
+    // MARK: - Assistant notes
+
+    /// Called once at launch, after the sandbox migration: sends the notes an
+    /// earlier run left unsent.
+    func startAssistantNotes() {
+        assistantNotes.resume()
+    }
+
+    private func makeAssistantNotes() -> AssistantNotePublisher {
+        // The key is read per request, as for uploads.
+        let publisher = AssistantNotePublisher(client: client)
+        // All three before the first `resume()`: a warning found while loading
+        // the queue (a corrupt file copied aside) is said there.
+        publisher.onPublished = { slug in
+            NSLog("Assistant note created: %@", slug)
+        }
+        publisher.onWarning = { [weak self] message in
+            DispatchQueue.main.async {
+                self?.notifications.requestAuthorizationIfNeeded()
+                self?.notifications.post(title: "Assistant note", body: message)
+            }
+        }
+        publisher.onRefused = { [weak self] note, markdown, reason in
+            DispatchQueue.main.async {
+                self?.assistantNoteRefused(note, markdown: markdown, reason: reason)
+            }
+        }
+        return publisher
+    }
+
+    /// The note has left the queue: this alert is the last place its answers
+    /// exist, so it stays until they are saved or knowingly discarded.
+    private func assistantNoteRefused(_ note: PendingAssistantNote, markdown: String, reason: String) {
+        while true {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "The assistant note could not be created: \(reason)"
+            alert.informativeText = "The assistant's answers from “\(note.title)” can be saved as a Markdown file in \(saveFolderDisplayName)."
+            alert.addButton(withTitle: "Save as Markdown…")
+            alert.addButton(withTitle: "Discard")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+            let destination = AssistantNote.markdownFileURL(in: preferences.saveFolder, title: note.title)
+            do {
+                try FileManager.default.createDirectory(at: preferences.saveFolder, withIntermediateDirectories: true)
+                // withoutOverwriting: a file that appeared since the name was picked is left alone.
+                try Data(markdown.utf8).write(to: destination, options: .withoutOverwriting)
+                showAlert(title: "Assistant note saved",
+                          message: "Saved in \(saveFolderDisplayName) as:\n\n\(destination.lastPathComponent)")
+                return
+            } catch {
+                showAlert(title: "Could not save",
+                          message: "The assistant note could not be written (\(error.localizedDescription)).")
+            }
+        }
     }
 
     private func uploadFailed(_ upload: PendingUpload, _ failure: UploadCoordinator.Failure) {

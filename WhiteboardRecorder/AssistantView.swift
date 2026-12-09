@@ -8,6 +8,8 @@ import SwiftUI
         var text: String
         /// A local message ("Nothing from the others yet"), not Claude's answer.
         let isNote: Bool
+        /// What the user said, for a Prompt: it goes into the private note.
+        var spoken: String? = nil
     }
 
     @Published var status = ""
@@ -89,6 +91,14 @@ struct AssistantView: View {
                                 Text("\(Self.timeFormat.string(from: answer.time)) · \(answer.action)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                if let spoken = answer.spoken, !spoken.isEmpty {
+                                    Text("“\(spoken)”")
+                                        .font(.callout)
+                                        .italic()
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                                 Text(answer.text.isEmpty ? "…" : answer.text)
                                     .foregroundStyle(answer.isNote ? Color.secondary : Color.primary)
                                     .textSelection(.enabled)

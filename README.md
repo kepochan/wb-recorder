@@ -116,6 +116,14 @@ so, and the recording continues.
   installed and logged in; the app runs `claude -p` without tools, MCP servers,
   settings or saved sessions) or the **Anthropic API** with your own key, kept
   in the Keychain.
+- **Assistant note.** When the assistant answered at least once during a
+  recording, the end-of-recording window offers **Save the assistant's answers
+  as a private note** (on by default). Once the meeting is uploaded, the app
+  creates a private Whiteboard note, “Assistant — <title>”, in the same
+  workspace, linked to the meeting's note and tagged `meeting` (and
+  `assistant` if the workspace has that tag). It waits on disk until it is
+  sent; if Whiteboard refuses it, the app offers to save it as a Markdown file
+  in the save folder instead. **Discard** drops the answers too.
 - The speech model is a modified version of
   Voxtral by **Mistral AI**, licensed under the **Apache
   License 2.0**.

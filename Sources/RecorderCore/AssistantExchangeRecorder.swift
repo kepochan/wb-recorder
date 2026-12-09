@@ -1,0 +1,79 @@
+import Foundation
+
+/// The live assistant's requests of one recording, as they will go into the
+/// private note: only what was sent to Claude — local messages ("Nothing to
+/// analyze yet") never come here.
+public struct AssistantExchangeRecorder: Sendable {
+    /// Appended to an answer the end of the recording cut short.
+    public static let cutShortNote = "(failed: the recording stopped before the answer was complete)"
+
+    private struct Entry: Sendable {
+        let id: UUID
+        let time: Date
+        let action: String
+        let spoken: String?
+        var answer = ""
+        var finished = false
+        var failed = false
+    }
+
+    private var entries: [Entry] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { entries.isEmpty }
+
+    /// A request just went to Claude.
+    public mutating func begin(id: UUID, time: Date, action: String, spoken: String?) {
+        let trimmed = spoken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        entries.append(Entry(id: id, time: time, action: action,
+                             spoken: (trimmed?.isEmpty ?? true) ? nil : spoken))
+    }
+
+    /// The whole answer so far, as the window shows it.
+    public mutating func setAnswer(_ text: String, for id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].answer = text
+    }
+
+    public mutating func finish(id: UUID, failed: Bool) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].finished = true
+        entries[index].failed = failed
+    }
+
+    /// The recording's exchanges, then nothing: the next recording starts
+    /// empty. An answer still streaming when the recording stopped is kept,
+    /// marked failed.
+    public mutating func take() -> [AssistantExchange] {
+        defer { entries = [] }
+        return entries.map { entry in
+            var answer = entry.answer
+            if !entry.finished {
+                answer = answer.isEmpty ? Self.cutShortNote : answer + "\n" + Self.cutShortNote
+            }
+            return AssistantExchange(time: entry.time, action: entry.action, spoken: entry.spoken,
+                                     answer: answer, failed: entry.failed || !entry.finished)
+        }
+    }
+}
+
+extension AssistantNote {
+    /// Where a refused note is saved: `<title> — assistant.md` in `folder`,
+    /// never over an existing file (" 2", " 3"… are added instead).
+    public static func markdownFileURL(in folder: URL, title: String,
+                                       fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL {
+        // "/" would make a folder of the title and ":" shows as "/" in Finder.
+        var stem = String(title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .map { $0 == "/" || $0 == ":" ? "-" : $0 }
+            .prefix(150))
+        if stem.allSatisfy({ $0 == "." }) { stem = "Meeting" }
+        var candidate = folder.appendingPathComponent("\(stem) — assistant.md")
+        var index = 2
+        while fileExists(candidate) {
+            candidate = folder.appendingPathComponent("\(stem) — assistant \(index).md")
+            index += 1
+        }
+        return candidate
+    }
+}

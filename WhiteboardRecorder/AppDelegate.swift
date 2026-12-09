@@ -47,6 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // runs first and leaves queued files alone; the queue then resumes.
         DispatchQueue.main.async {
             controller.sweepStrandedRecordings()
+            // Before the uploads resume: a completed one may queue a note.
+            controller.startAssistantNotes()
             controller.resumePendingUploads()
         }
     }

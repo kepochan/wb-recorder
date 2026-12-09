@@ -201,7 +201,9 @@ public final class AssistantNotePublisher: @unchecked Sendable {
             known = []
         }
         guard let assistant = known.first(where: { $0.label == "assistant" }) else {
-            onWarning?("The workspace has no “assistant” tag: the assistant note for “\(note.title)” is tagged “meeting” only.")
+            // Said before the POST: the note goes out tagged "meeting" only.
+            onWarning?("The assistant note for “\(note.title)” is saved without the assistant tag: "
+                + "create an “assistant” tag in Whiteboard.")
             return [meeting]
         }
         return [meeting, Tag(label: "assistant", color: assistant.color)]

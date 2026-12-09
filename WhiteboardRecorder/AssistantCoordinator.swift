@@ -90,6 +90,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// Workers stopped but possibly not reaped yet; the next one waits for
     /// all of them (`start(ring:llm:startedAt:)`).
     private let stoppingTranscribers = StoppingWorkers<VoxtralTranscriber> { $0.isWorkerAlive }
+    /// This recording's requests that reached Claude, for the private note.
+    private var exchanges = AssistantExchangeRecorder()
 
     init(preferences: Preferences, capture: CoreAudioCapture) {
         self.preferences = preferences
@@ -119,6 +121,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// Before `capture.start()`. With the switch off this only makes sure the
     /// capture has no ring, so nothing of the assistant runs or downloads.
     func prepareForCapture() {
+        // Whatever an earlier recording left (one whose stop failed never had
+        // them taken) is not this meeting's.
+        exchanges = AssistantExchangeRecorder()
         capture.liveTap = nil
         pendingRing = nil
         pendingWorkerSync = false
@@ -192,6 +197,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         live = nil
         window?.close()
+    }
+
+    /// The finished recording's exchanges that reached Claude — local
+    /// messages excluded — then cleared. Called once the capture stopped.
+    func takeExchanges() -> [AssistantExchange] {
+        exchanges.take()
     }
 
     // MARK: - Starting
@@ -371,8 +382,11 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func send(_ action: AssistantAction, label: String, live: Live) {
         let cursor = live.session.transcriptCursor
         let request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
-        let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false)
+        var spoken: String?
+        if case let .prompt(text) = action { spoken = text }
+        let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false, spoken: spoken)
         model.answers.append(entry)
+        exchanges.begin(id: entry.id, time: entry.time, action: label, spoken: spoken)
         let stream = LLMIdleTimeout.guarding(live.llm.send(request), idle: Self.answerIdleTimeout)
         // Inherits the main actor: the stream yields on a background thread,
         // and each `await` resumes here on the main thread.
@@ -381,16 +395,24 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 for try await chunk in stream {
                     guard let self, let live, self.live === live else { return }
                     self.model.appendText(chunk, to: entry.id)
+                    self.exchanges.setAnswer(self.model.text(of: entry.id), for: entry.id)
                 }
                 guard let self, let live, self.live === live else { return }
                 if self.model.text(of: entry.id).isEmpty {
                     self.model.appendText("(no answer)", to: entry.id)
                 }
+                self.exchanges.setAnswer(self.model.text(of: entry.id), for: entry.id)
+                self.exchanges.finish(id: entry.id, failed: false)
                 _ = live.session.handle(.answerFinished)
                 self.refresh()
             } catch {
                 guard let self, let live, self.live === live else { return }
                 if LLMError.endsAssistant(error) {
+                    // The window keeps the partial answer; the note says why it ends there.
+                    let partial = self.model.text(of: entry.id)
+                    let note = "(failed: \(Self.describe(error)))"
+                    self.exchanges.setAnswer(partial.isEmpty ? note : partial + "\n" + note, for: entry.id)
+                    self.exchanges.finish(id: entry.id, failed: true)
                     self.fail(live, detail: Self.describe(error))
                 } else {
                     self.answerFailed(live, entry: entry.id, error: error, transcriptCursor: cursor)
@@ -405,6 +427,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func answerFailed(_ live: Live, entry: UUID, error: Error, transcriptCursor: Int) {
         let note = "(failed: \(Self.describe(error)))"
         model.appendText(model.text(of: entry).isEmpty ? note : "\n" + note, to: entry)
+        exchanges.setAnswer(model.text(of: entry), for: entry)
+        exchanges.finish(id: entry, failed: true)
         // The transcript this request carried may never have reached the
         // model: send it again with the next one.
         live.session.rewindTranscript(to: transcriptCursor)

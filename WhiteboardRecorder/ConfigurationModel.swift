@@ -13,6 +13,8 @@ final class ConfigurationModel: ObservableObject {
     @Published var selectedTags: [Tag] = []
     @Published var tagQuery: String = ""
     @Published var loadingError: String?
+    /// Only offered when the live assistant answered during this recording.
+    @Published var saveAssistantNote = true
 
     /// What the window is showing: the form, the upload in flight, or the
     /// confirmation. The window stays up through all three so the user learns
@@ -25,6 +27,8 @@ final class ConfigurationModel: ObservableObject {
 
     let systemAudioAvailable: Bool
     let deviceWatchArmed: Bool
+    /// At least one request reached Claude during this recording.
+    let hasAssistantExchanges: Bool
     private let preferences: Preferences
     private let client: WhiteboardClient
     /// Bumped on every `loadTags()` call so a stale response — from a workspace
@@ -32,12 +36,13 @@ final class ConfigurationModel: ObservableObject {
     private var tagLoadGeneration = 0
 
     init(startedAt: Date, preferences: Preferences, client: WhiteboardClient,
-         systemAudioAvailable: Bool, deviceWatchArmed: Bool) {
+         systemAudioAvailable: Bool, deviceWatchArmed: Bool, hasAssistantExchanges: Bool = false) {
         self.recordedAt = startedAt
         self.preferences = preferences
         self.client = client
         self.systemAudioAvailable = systemAudioAvailable
         self.deviceWatchArmed = deviceWatchArmed
+        self.hasAssistantExchanges = hasAssistantExchanges
         self.language = preferences.lastLanguage
         self.sharingMode = preferences.lastSharingMode
         self.workspaceID = preferences.effectiveWorkspaceID ?? ""

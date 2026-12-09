@@ -20,12 +20,14 @@ final class ConfigurationWindowController: NSWindowController {
          uploads: UploadCoordinator,
          systemAudioAvailable: Bool,
          deviceWatchArmed: Bool,
-         onConfirm: @escaping (RecordingConfiguration) -> Void,
+         hasAssistantExchanges: Bool,
+         onConfirm: @escaping (RecordingConfiguration, _ saveAssistantNote: Bool) -> Void,
          onCancel: @escaping () -> Void,
          onSaveCopy: @escaping (String) -> Void) {
         let model = ConfigurationModel(startedAt: startedAt, preferences: preferences,
                                        client: client, systemAudioAvailable: systemAudioAvailable,
-                                       deviceWatchArmed: deviceWatchArmed)
+                                       deviceWatchArmed: deviceWatchArmed,
+                                       hasAssistantExchanges: hasAssistantExchanges)
         self.model = model
 
         // No close button: OK and Annuler are the only ways out.
@@ -49,7 +51,7 @@ final class ConfigurationWindowController: NSWindowController {
                 let configuration = model.makeConfiguration()
                 model.phase = .uploading
                 self?.fitToContent()
-                onConfirm(configuration)
+                onConfirm(configuration, model.hasAssistantExchanges && model.saveAssistantNote)
             },
             onCancel: { [weak self] in
                 onCancel()

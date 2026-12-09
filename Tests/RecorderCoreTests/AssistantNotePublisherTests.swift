@@ -130,6 +130,7 @@ import Testing
         let tags = try #require(try body(post)["tags"] as? [[String: String]])
         #expect(tags == [["label": "meeting", "color": "green"]])
         #expect(events.warnings.count == 1)
+        #expect(events.warnings.first?.contains("saved without the assistant tag") == true)
         #expect(events.published.count == 1)
     }
 
