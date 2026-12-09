@@ -21,6 +21,7 @@ public struct AssistantExchange: Codable, Equatable, Sendable {
 /// The private Whiteboard note built from the assistant's exchanges.
 public enum AssistantNote {
     // Fixed locale: the server parses nothing here, but the note must read the same whatever the Mac's language.
+    // Internal: LiveMeetingFile uses it too.
     static func formatter(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

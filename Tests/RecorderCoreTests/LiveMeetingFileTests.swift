@@ -61,10 +61,19 @@ private func cleanUp(_ file: URL) {
     let url = tempFile()
     defer { cleanUp(url) }
     let file = LiveMeetingFile(url: url)
-    file.remove()
+    try file.remove()
     try file.update("a")
-    file.remove()
+    try file.remove()
     #expect(!FileManager.default.fileExists(atPath: url.path))
     try file.update("a")
     #expect(try String(contentsOf: url, encoding: .utf8) == "a")
+}
+
+@Test func aSecondUpdateKeepsOwnerOnlyPermissions() throws {
+    let url = tempFile()
+    defer { cleanUp(url) }
+    let file = LiveMeetingFile(url: url)
+    try file.update("a")
+    try file.update("b")
+    #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
 }

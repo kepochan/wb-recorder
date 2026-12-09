@@ -47,6 +47,8 @@ public final class LiveMeetingFile: @unchecked Sendable {
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
             if fm.fileExists(atPath: url.path) {
                 _ = try fm.replaceItemAt(url, withItemAt: temp)
+                // Do not rely on the replace keeping the temp file's mode.
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             } else {
                 try fm.moveItem(at: temp, to: url)
             }
@@ -57,9 +59,14 @@ public final class LiveMeetingFile: @unchecked Sendable {
         lastWritten = content
     }
 
-    public func remove() {
+    /// Deletes the file; one that is already gone is fine, any other failure is thrown.
+    public func remove() throws {
         lock.lock(); defer { lock.unlock() }
-        try? FileManager.default.removeItem(at: url)
         lastWritten = nil
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+        }
     }
 }
