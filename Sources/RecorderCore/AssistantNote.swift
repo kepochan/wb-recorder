@@ -29,7 +29,7 @@ public enum AssistantNote {
         return f
     }
 
-    static func markdown(title: String, meetingSlug: String?, startedAt: Date,
+    public static func markdown(title: String, meetingSlug: String?, startedAt: Date,
                          exchanges: [AssistantExchange], timeZone: TimeZone = .current) -> String {
         // The server shows the first `# …` line as the note's title (there is no title field).
         var out = "# Assistant — \(title)\n\n"
@@ -49,20 +49,27 @@ public enum AssistantNote {
         return out
     }
 
-    static func slug(meetingSlug: String?, title: String, startedAt: Date, attempt: Int,
+    public static func slug(meetingSlug: String?, title: String, startedAt: Date, attempt: Int,
                      timeZone: TimeZone = .current) -> String {
-        let base: String
-        if let meetingSlug, !meetingSlug.isEmpty {
-            base = meetingSlug
-        } else {
-            // No meeting note to hang on: derive a valid, mostly-unique slug from title + start time.
-            let words = ascii(title)
-            let stem = String(words.prefix(200)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        // The suffix is built first so the base can be cut to leave it room: the server caps slugs at 255.
+        let suffix = "-assistant" + (attempt > 1 ? "-\(attempt)" : "")
+        let room = 255 - suffix.count
+        // The meeting's slug is only trusted if it is already valid; anything else falls back to title + start time.
+        var base = ""
+        if let meetingSlug, isValidSlug(meetingSlug) {
+            base = String(meetingSlug.prefix(room)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        }
+        if base.isEmpty {
+            // No usable meeting slug: derive a valid, mostly-unique one from title + start time.
+            let stem = String(ascii(title).prefix(200)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
             let time = formatter("HHmm", timeZone).string(from: startedAt)
             base = (stem.isEmpty ? "meeting" : stem) + "-" + time
         }
-        // The suffix is added after the cap on the stem, so a long title can't push the slug past 255.
-        return base + "-assistant" + (attempt > 1 ? "-\(attempt)" : "")
+        return base + suffix
+    }
+
+    private static func isValidSlug(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy { $0.isASCII && (("a"..."z").contains(Character($0)) || ("0"..."9").contains(Character($0)) || $0 == "-") }
     }
 
     /// Lowercase ASCII letters and digits joined by single dashes; accents are folded, other scripts dropped.

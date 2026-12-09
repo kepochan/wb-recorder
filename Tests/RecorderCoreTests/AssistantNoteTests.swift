@@ -61,3 +61,20 @@ private func ex(_ h: Int, _ m: Int, _ action: String, spoken: String? = nil,
     #expect(AssistantNote.slug(meetingSlug: nil, title: "Réunion café", startedAt: date(9, 5), attempt: 1, timeZone: utc) == "reunion-cafe-0905-assistant")
     #expect(AssistantNote.slug(meetingSlug: nil, title: "定例会議", startedAt: date(9, 5), attempt: 1, timeZone: utc) == "meeting-0905-assistant")
 }
+
+@Test func aLongOrOddMeetingSlugStillGivesAValidSlug() {
+    for n in [250, 254, 255] {
+        for attempt in [1, 2, 12] {
+            let long = String(repeating: "a", count: n - 1) + "-b"
+            let s = AssistantNote.slug(meetingSlug: long, title: "Daily", startedAt: date(9, 5), attempt: attempt, timeZone: utc)
+            let suffix = attempt > 1 ? "-assistant-\(attempt)" : "-assistant"
+            #expect(s.count <= 255)
+            #expect(s.hasSuffix(suffix))
+            #expect(!s.contains("--"))
+            #expect(s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") })
+        }
+    }
+    // A slug the server would not accept never leaks through: fall back to the title-based form.
+    #expect(AssistantNote.slug(meetingSlug: "Réunion Café", title: "Daily", startedAt: date(9, 5), attempt: 1, timeZone: utc)
+            == "daily-0905-assistant")
+}
