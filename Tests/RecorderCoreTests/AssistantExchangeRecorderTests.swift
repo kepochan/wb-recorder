@@ -172,3 +172,14 @@ private let sample = [AssistantExchange(time: t0, action: "Prompt", spoken: "and
     #expect(AssistantAction.panic(lastMinute: "x").exchangeRecord.spoken == nil)
     #expect(AssistantAction.prompt(spoken: "hi").exchangeRecord.action == "Prompt")
 }
+
+@Test func snapshotKeepsUnfinishedExchanges() {
+    var recorder = AssistantExchangeRecorder()
+    let id = UUID()
+    recorder.begin(id: id, time: t0, action: "Prompt", spoken: "hi")
+    recorder.setAnswer("par", for: id)
+    #expect(recorder.snapshot() == [AssistantExchange(time: t0, action: "Prompt", spoken: "hi",
+                                                      answer: "par", failed: false)])
+    #expect(!recorder.isEmpty)
+    #expect(recorder.take().first?.answer == "par\n" + AssistantExchangeRecorder.cutShortNote)
+}

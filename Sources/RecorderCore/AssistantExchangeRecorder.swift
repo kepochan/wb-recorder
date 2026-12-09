@@ -42,6 +42,13 @@ public struct AssistantExchangeRecorder: Sendable {
         entries[index].failed = failed
     }
 
+    /// Every exchange begun so far, in order, without clearing anything. One still
+    /// streaming shows its answer so far, not failed.
+    public func snapshot() -> [AssistantExchange] {
+        entries.map { AssistantExchange(time: $0.time, action: $0.action, spoken: $0.spoken,
+                                        answer: $0.answer, failed: $0.failed) }
+    }
+
     /// The recording's exchanges, then nothing: the next recording starts
     /// empty. An answer still streaming when the recording stopped is kept,
     /// marked failed.

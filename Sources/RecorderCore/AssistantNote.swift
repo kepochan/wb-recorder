@@ -21,7 +21,7 @@ public struct AssistantExchange: Codable, Equatable, Sendable {
 /// The private Whiteboard note built from the assistant's exchanges.
 public enum AssistantNote {
     // Fixed locale: the server parses nothing here, but the note must read the same whatever the Mac's language.
-    private static func formatter(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
+    static func formatter(_ format: String, _ timeZone: TimeZone) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = timeZone
@@ -38,14 +38,19 @@ public enum AssistantNote {
         if let meetingSlug { out += "Réunion : [[\(meetingSlug)]] · \(start)\n" }
         else { out += "Réunion : \(start)\n" }
         let clock = formatter("HH:mm", timeZone)
-        for e in exchanges {
-            out += "\n## \(clock.string(from: e.time)) · \(e.action)\n"
-            if let spoken = e.spoken, !spoken.isEmpty {
-                // Quote every line, or a multi-line remark would spill out of the blockquote.
-                out += spoken.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n"
-            }
-            out += "\n\(e.answer)\n"
+        for e in exchanges { out += "\n" + exchangeMarkdown(e, heading: "##", clock: clock) }
+        return out
+    }
+
+    /// One exchange: `<heading> HH:mm · Action`, the spoken text as a blockquote, then the answer.
+    /// Shared by the note and the live meeting file, which differ only in the heading level.
+    static func exchangeMarkdown(_ e: AssistantExchange, heading: String, clock: DateFormatter) -> String {
+        var out = "\(heading) \(clock.string(from: e.time)) · \(e.action)\n"
+        if let spoken = e.spoken, !spoken.isEmpty {
+            // Quote every line, or a multi-line remark would spill out of the blockquote.
+            out += spoken.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n") + "\n"
         }
+        out += "\n\(e.answer)\n"
         return out
     }
 
