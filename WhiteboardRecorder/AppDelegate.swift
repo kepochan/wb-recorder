@@ -41,10 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // recordings sweep read anything: the sandboxed versions kept all of
         // it in their container.
         SandboxMigration.forThisApp().runIfNeeded()
-        // A crash or force quit can leave the last meeting's live file behind.
-        do { try LiveMeetingFile().remove() } catch {
+        // A crash or force quit can leave the last meeting's live folder behind.
+        do { try LiveMeetingFile().removeFolder() } catch {
             Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "live-file")
-                .error("Could not remove the stale live meeting file: \(error.localizedDescription, privacy: .public)")
+                .error("Could not remove the stale live meeting folder: \(error.localizedDescription, privacy: .public)")
         }
         let controller = MenuBarController()
         menuBarController = controller

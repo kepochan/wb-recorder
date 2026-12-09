@@ -77,3 +77,41 @@ private func cleanUp(_ file: URL) {
     try file.update("b")
     #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
 }
+
+@Test func theLiveFolderIsExcludedFromBackups() throws {
+    let url = tempFile()
+    defer { cleanUp(url) }
+    try LiveMeetingFile(url: url).update("a")
+    let values = try url.deletingLastPathComponent().resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(values.isExcludedFromBackup == true)
+}
+
+@Test func removeAlsoDeletesLeftoverTempFiles() throws {
+    let url = tempFile()
+    defer { cleanUp(url) }
+    let file = LiveMeetingFile(url: url)
+    try file.update("a")
+    let folder = url.deletingLastPathComponent()
+    let stale = folder.appendingPathComponent(".meeting-\(UUID().uuidString).tmp")
+    let other = folder.appendingPathComponent("keep.txt")
+    try "secret".write(to: stale, atomically: true, encoding: .utf8)
+    try "x".write(to: other, atomically: true, encoding: .utf8)
+    try file.remove()
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    #expect(!FileManager.default.fileExists(atPath: stale.path))
+    #expect(FileManager.default.fileExists(atPath: other.path))
+}
+
+@Test func removeFolderDeletesTheWholeFolderAndIsSilentWhenMissing() throws {
+    let url = tempFile()
+    defer { cleanUp(url) }
+    let file = LiveMeetingFile(url: url)
+    try file.removeFolder()
+    try file.update("a")
+    let folder = url.deletingLastPathComponent()
+    try "secret".write(to: folder.appendingPathComponent(".meeting-x.tmp"), atomically: true, encoding: .utf8)
+    try file.removeFolder()
+    #expect(!FileManager.default.fileExists(atPath: folder.path))
+    try file.update("a")
+    #expect(try String(contentsOf: url, encoding: .utf8) == "a")
+}

@@ -41,6 +41,11 @@ public final class LiveMeetingFile: @unchecked Sendable {
                                attributes: [.posixPermissions: 0o700])
         // createDirectory leaves an existing folder as it is.
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        // The transcript has no place in Time Machine or other backups.
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var folderURL = folder
+        try folderURL.setResourceValues(excluded)
         let temp = folder.appendingPathComponent(".meeting-\(UUID().uuidString).tmp")
         do {
             try Data(content.utf8).write(to: temp)
@@ -65,6 +70,23 @@ public final class LiveMeetingFile: @unchecked Sendable {
         lastWritten = nil
         do {
             try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+        }
+        // A crash between writing the temp file and moving it leaves one behind.
+        let folder = url.deletingLastPathComponent()
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasPrefix(".meeting-") && name.hasSuffix(".tmp") {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    /// Deletes the whole Live folder (launch cleanup); a missing one is fine.
+    public func removeFolder() throws {
+        lock.lock(); defer { lock.unlock() }
+        lastWritten = nil
+        do {
+            try FileManager.default.removeItem(at: url.deletingLastPathComponent())
         } catch CocoaError.fileNoSuchFile {
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
         }
