@@ -23,6 +23,8 @@ import SwiftUI
     var onPrompt: () -> Void = {}
     var onPanic: () -> Void = {}
     var onAnalyze: () -> Void = {}
+    /// Returns nothing: the text is cleared by the view once sent.
+    var onTyped: (String) -> Void = { _ in }
 
     /// Answers are kept for the meeting only.
     func reset() {
@@ -47,6 +49,17 @@ import SwiftUI
 
 struct AssistantView: View {
     @ObservedObject var model: AssistantViewModel
+    @State private var typed = ""
+
+    private var canSendTyped: Bool {
+        model.canRequest && !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func sendTyped() {
+        guard canSendTyped else { return }
+        model.onTyped(typed)
+        typed = ""
+    }
 
     private static let timeFormat: DateFormatter = {
         let formatter = DateFormatter()
@@ -65,6 +78,22 @@ struct AssistantView: View {
                     .disabled(!model.canRequest)
             }
             .controlSize(.large)
+            .padding([.horizontal, .top], 12)
+
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Type a question for the assistant…", text: $typed, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(!model.canRequest)
+                    // Return sends; Shift+Return falls through and adds a newline.
+                    .onKeyPress(.return, phases: .down) { press in
+                        guard !press.modifiers.contains(.shift) else { return .ignored }
+                        sendTyped()
+                        return .handled
+                    }
+                Button("Send") { sendTyped() }
+                    .disabled(!canSendTyped)
+            }
             .padding([.horizontal, .top], 12)
 
             VStack(alignment: .leading, spacing: 2) {

@@ -14,6 +14,8 @@ public final class AssistantSession {
         case promptTapped(at: TimeInterval)
         case panicTapped
         case analyzeTapped
+        /// The user typed a request and sent it.
+        case typedPromptSubmitted(String)
         /// The `waitThenSend` delay is over.
         case promptWaitElapsed
         /// The answer stream ended, successfully or not.
@@ -59,7 +61,7 @@ public final class AssistantSession {
         self.now = now
     }
 
-    /// Panic and Analyze: only with nothing open or in flight.
+    /// Panic, Analyze and a typed prompt: only with nothing open or in flight.
     public var canRequest: Bool { state == .idle }
 
     /// Prompt: to open one, or to close the one that is open.
@@ -102,6 +104,12 @@ public final class AssistantSession {
         case (.idle, .panicTapped):
             state = .answering
             return [.send(.panic(lastMinute: transcript.lastMinute(now: now())))]
+
+        case let (.idle, .typedPromptSubmitted(text)):
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return [] }
+            state = .answering
+            return [.send(.typed(text: trimmed))]
 
         case (.idle, .analyzeTapped):
             let end = now()

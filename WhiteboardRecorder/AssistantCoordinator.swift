@@ -99,6 +99,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.onPrompt = { [weak self] in self?.dispatch(.promptTapped(at: self?.live?.elapsed ?? 0), label: "Prompt") }
         model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
         model.onAnalyze = { [weak self] in self?.dispatch(.analyzeTapped, label: "Analyze") }
+        model.onTyped = { [weak self] text in self?.dispatch(.typedPromptSubmitted(text), label: "Prompt") }
     }
 
     /// True while the window belongs to the current recording, for the
@@ -382,8 +383,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func send(_ action: AssistantAction, label: String, live: Live) {
         let cursor = live.session.transcriptCursor
         let request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
-        var spoken: String?
-        if case let .prompt(text) = action { spoken = text }
+        let spoken = action.exchangeRecord.spoken
         let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false, spoken: spoken)
         model.answers.append(entry)
         exchanges.begin(id: entry.id, time: entry.time, action: label, spoken: spoken)

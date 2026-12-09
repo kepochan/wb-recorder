@@ -164,3 +164,11 @@ private let sample = [AssistantExchange(time: t0, action: "Prompt", spoken: "and
                                                            beside: folder.appendingPathComponent("weekly.m4a")))
     #expect(FileManager.default.fileExists(atPath: url.path))
 }
+
+@Test func aTypedPromptIsRecordedAsAPromptExchange() {
+    let record = AssistantAction.typed(text: "what is the budget?").exchangeRecord
+    #expect(record.action == "Prompt")
+    #expect(record.spoken == "what is the budget?")
+    #expect(AssistantAction.panic(lastMinute: "x").exchangeRecord.spoken == nil)
+    #expect(AssistantAction.prompt(spoken: "hi").exchangeRecord.action == "Prompt")
+}

@@ -33,6 +33,29 @@ import Testing
         #expect(session.canRequest)
     }
 
+    @Test func typedPromptSendsWhenIdle() {
+        let session = AssistantSession(transcript: transcript(), now: { 0 })
+        #expect(session.handle(.typedPromptSubmitted("  what now?\n")) == [.send(.typed(text: "what now?"))])
+        #expect(session.state == .answering)
+    }
+
+    @Test func blankTypedPromptDoesNothing() {
+        let session = AssistantSession(transcript: transcript(), now: { 0 })
+        #expect(session.handle(.typedPromptSubmitted(" \n\t")) == [])
+        #expect(session.state == .idle)
+    }
+
+    @Test func typedPromptIsIgnoredWhileAnswering() {
+        let session = AssistantSession(transcript: transcript(), now: { 0 })
+        _ = session.handle(.typedPromptSubmitted("one"))
+        #expect(session.handle(.typedPromptSubmitted("two")) == [])
+        #expect(session.state == .answering)
+        _ = session.handle(.answerFinished)
+        _ = session.handle(.promptTapped(at: 1))
+        #expect(session.handle(.typedPromptSubmitted("three")) == [])
+        #expect(session.state == .promptOpen(since: 1))
+    }
+
     @Test func stoppingWithAnOpenPromptSendsNothing() {
         let words = transcript()
         let session = AssistantSession(transcript: words, now: { 0 })
