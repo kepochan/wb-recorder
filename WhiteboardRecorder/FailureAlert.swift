@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 enum FailureAlert {
     enum Choice {
@@ -123,8 +124,13 @@ extension MenuBarController {
             isAuthFailure = false
         }
 
+        // Retry keeps them with the upload; any other way out writes them
+        // beside the audio, since the upload leaves the queue.
+        let exchanges = upload.assistantExchanges ?? []
+        let exchangesNote = exchanges.isEmpty ? ""
+            : "\n\nUnless you retry, the assistant's answers will be saved as a Markdown file beside the recording."
         switch FailureAlert.present(headline: headline,
-                                    message: "\u{201C}\(upload.configuration.title)\u{201D}: \(message)",
+                                    message: "\u{201C}\(upload.configuration.title)\u{201D}: \(message)\(exchangesNote)",
                                     saveFolderName: saveFolderDisplayName,
                                     retryTitle: retryTitle,
                                     canRetry: hasFile,
@@ -139,41 +145,70 @@ extension MenuBarController {
                 }
             }
         case .save:
-            if !saveFileWithPanel(source, suggestedName: name) {
-                moveFileToSaveFolder(source, name: name)
-            }
+            let destination = saveFileWithPanel(source, suggestedName: name)
+                ?? moveFileToSaveFolder(source, name: name)
+            saveUploadExchanges(exchanges, of: upload, beside: destination, name: name)
         case .dismiss:
-            moveFileToSaveFolder(source, name: name)
+            let destination = moveFileToSaveFolder(source, name: name)
+            saveUploadExchanges(exchanges, of: upload, beside: destination, name: name)
+        }
+    }
+
+    private func saveUploadExchanges(_ exchanges: [AssistantExchange], of upload: PendingUpload,
+                                     beside destination: URL?, name: String) {
+        let audio = destination ?? preferences.saveFolder.appendingPathComponent("\(name).m4a")
+        guard let sentence = saveExchanges(exchanges, title: upload.configuration.title,
+                                           startedAt: upload.configuration.recordedAt, beside: audio) else { return }
+        showAlert(title: "The assistant's answers", message: sentence)
+    }
+
+    static let assistantNoteLog = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "assistant-note")
+
+    /// The one way exchanges that will never reach Whiteboard are kept: as
+    /// Markdown next to the meeting's audio. Returns the sentence that tells
+    /// the user where they went (or why they could not be written), nil when
+    /// there were none.
+    func saveExchanges(_ exchanges: [AssistantExchange], title: String, startedAt: Date,
+                       beside audio: URL) -> String? {
+        let folderName = FileManager.default.displayName(atPath: audio.deletingLastPathComponent().path)
+        do {
+            guard let url = try AssistantNote.writeExchanges(exchanges, title: title, startedAt: startedAt,
+                                                             beside: audio) else { return nil }
+            Self.assistantNoteLog.notice("Assistant exchanges saved to \(url.path, privacy: .public)")
+            return "The assistant's answers were saved in \(folderName) as:\n\n\(url.lastPathComponent)"
+        } catch {
+            Self.assistantNoteLog.error("Assistant exchanges could not be saved beside \(audio.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return "The assistant's answers could not be saved in \(folderName): \(error.localizedDescription)"
         }
     }
 
     /// Asks for a name in the configured folder and moves (rather than copies)
     /// the file there: once the user has chosen where the recording goes,
-    /// nothing must be left for a safety net to move again. Returns true once
+    /// nothing must be left for a safety net to move again. Returns where it went once
     /// the file is where the user chose; on a failed move the user is told
     /// where it still is.
     @discardableResult
-    func saveFileWithPanel(_ source: URL, suggestedName: String) -> Bool {
+    func saveFileWithPanel(_ source: URL, suggestedName: String) -> URL? {
         let panel = NSSavePanel()
         panel.title = "Save the meeting audio"
         panel.directoryURL = preferences.saveFolder
         panel.nameFieldStringValue = "\(suggestedName).m4a"
         panel.allowedContentTypes = [.mpeg4Audio]
 
-        guard panel.runModal() == .OK, let destination = panel.url else { return false }
+        guard panel.runModal() == .OK, let destination = panel.url else { return nil }
         try? FileManager.default.removeItem(at: destination)
         do {
             try FileManager.default.moveItem(at: source, to: destination)
-            return true
+            return destination
         } catch {
             showSaveFailureAlert(source: source, error: error)
-            return false
+            return nil
         }
     }
 
     func saveCurrentFileWithPanel() {
         guard let source = currentFileURL else { return }
-        if saveFileWithPanel(source, suggestedName: suggestedFileName()) { currentFileURL = nil }
+        if saveFileWithPanel(source, suggestedName: suggestedFileName()) != nil { currentFileURL = nil }
     }
 
     /// Safety net: drops a recording into the default save folder so it is
@@ -248,7 +283,7 @@ extension MenuBarController {
 
     /// Only a capture that failed or a quit mid-recording reach this: no title
     /// was ever given, and the start time is all there is.
-    private func suggestedFileName() -> String {
+    func suggestedFileName() -> String {
         fileNameSlug(for: "meeting", at: startedAt ?? Date())
     }
 

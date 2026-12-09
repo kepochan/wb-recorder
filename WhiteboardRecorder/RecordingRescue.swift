@@ -24,6 +24,8 @@ extension MenuBarController {
 
         if case .idle = flow.state { return .terminateNow }
 
+        var exchanges: [AssistantExchange] = []
+
         switch flow.state {
         case .configuring, .recording:
             // Closes the encoder and finalises the container. Even when it
@@ -36,16 +38,27 @@ extension MenuBarController {
             // Closes the worker's stdin and the claude process; both also
             // exit on their own when the app goes, from the closed pipes.
             assistant.recordingStopped()
+            // Mid-recording they are still in the assistant; once stopped,
+            // the configuration window holds them. Either way no upload
+            // follows, so they go beside the rescued audio.
+            exchanges = finishedExchanges + assistant.takeExchanges()
+            finishedExchanges = []
         case .idle, .failed:
             // Capture already stopped; `currentFileURL` is the partial file the
             // capture-failure alert is holding.
             break
         }
 
+        let typedTitle = configurationWindow?.typedTitle ?? ""
         configurationWindow?.close()
 
         let destination = moveCurrentFileToSaveFolder()
         turnOffESP32AndWait()
+
+        let audio = destination ?? preferences.saveFolder.appendingPathComponent("\(suggestedFileName()).m4a")
+        let savedExchanges = saveExchanges(exchanges, title: typedTitle.isEmpty ? "Meeting" : typedTitle,
+                                           startedAt: startedAt ?? Date(), beside: audio)
+        let exchangesNote = savedExchanges.map { "\n\n" + $0 } ?? ""
 
         if let destination {
             // Named by folder and file rather than by full path: inside the
@@ -57,10 +70,12 @@ extension MenuBarController {
                       \(saveFolderDisplayName), under the name:
 
                       \(destination.lastPathComponent)
-                      """)
+                      """ + exchangesNote)
         } else if currentFileURL == nil {
             showAlert(title: "Recording lost",
-                      message: "The recording in progress could not be rescued: no audio file was found.")
+                      message: "The recording in progress could not be rescued: no audio file was found." + exchangesNote)
+        } else if let savedExchanges {
+            showAlert(title: "The assistant's answers", message: savedExchanges)
         }
         // Otherwise the move failed and `moveCurrentFileToSaveFolder` has
         // already told the user where the file still is.

@@ -134,6 +134,22 @@ import Testing
         #expect(events.published.count == 1)
     }
 
+    @Test func aMissingAssistantTagGoesToItsOwnCallbackWhenSet() async throws {
+        let session = FakeSession()
+        session.script = [.status(200, #"[{"label":"meeting","color":"green"}]"#), .status(201, "{}")]
+        let events = Events()
+        let publisher = publisher(session, events: events)
+        let tagWarnings = Events()
+        publisher.onMissingTag = { tagWarnings.warn($0) }
+
+        publisher.enqueue(note())
+        await publisher.waitUntilIdle()
+
+        #expect(events.warnings.isEmpty)
+        #expect(tagWarnings.warnings.count == 1)
+        #expect(tagWarnings.warnings.first?.contains("saved without the assistant tag") == true)
+    }
+
     @Test func aTransientFailureIsRetriedWithBackoff() async throws {
         let session = FakeSession()
         session.script = [.status(200, Self.tagsBody), .status(500, ""), .status(500, ""), .status(201, "{}")]

@@ -50,6 +50,10 @@ public final class AssistantNotePublisher: @unchecked Sendable {
     public var onPublished: ((String) -> Void)?
     /// Something the user should know that did not stop the note.
     public var onWarning: ((String) -> Void)?
+    /// The workspace has no `assistant` tag: the note goes out tagged
+    /// `meeting` only. Nothing is lost, so the app may say it more quietly
+    /// than a warning. Unset, it goes to `onWarning`.
+    public var onMissingTag: ((String) -> Void)?
     /// The server refused the note for good. It has left the queue; the
     /// Markdown is handed over so the app can offer to save it — nothing is
     /// thrown away unseen.
@@ -202,7 +206,7 @@ public final class AssistantNotePublisher: @unchecked Sendable {
         }
         guard let assistant = known.first(where: { $0.label == "assistant" }) else {
             // Said before the POST: the note goes out tagged "meeting" only.
-            onWarning?("The assistant note for “\(note.title)” is saved without the assistant tag: "
+            (onMissingTag ?? onWarning)?("The assistant note for “\(note.title)” is saved without the assistant tag: "
                 + "create an “assistant” tag in Whiteboard.")
             return [meeting]
         }

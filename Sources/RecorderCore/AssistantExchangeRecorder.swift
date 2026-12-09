@@ -77,3 +77,29 @@ extension AssistantNote {
         return candidate
     }
 }
+
+extension AssistantNote {
+    /// The safety net for exchanges that will never reach Whiteboard (a quit,
+    /// a failed stop, a failed upload): their Markdown, written next to the
+    /// meeting's audio as `<audio name> — assistant.md`, never over a file.
+    /// Returns nil when there is nothing to write.
+    public static func writeExchanges(_ exchanges: [AssistantExchange], title: String, startedAt: Date,
+                                      beside audio: URL) throws -> URL? {
+        guard !exchanges.isEmpty else { return nil }
+        let markdown = PendingAssistantNote(workspaceID: "", title: title, startedAt: startedAt,
+                                            meetingSlug: nil, exchanges: exchanges).markdown
+        let folder = audio.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stem = audio.deletingPathExtension().lastPathComponent
+        while true {
+            let destination = markdownFileURL(in: folder, title: stem)
+            do {
+                // A file that appears between the check and the write is left alone.
+                try Data(markdown.utf8).write(to: destination, options: .withoutOverwriting)
+                return destination
+            } catch CocoaError.fileWriteFileExists {
+                continue
+            }
+        }
+    }
+}

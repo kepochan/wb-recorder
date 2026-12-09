@@ -8,6 +8,10 @@ final class ConfigurationWindowController: NSWindowController {
     /// The upload this window shows, once OK has handed the recording over.
     private(set) var uploadID: UUID?
 
+    /// What the user typed, confirmed or not: a quit names the rescued
+    /// assistant answers with it.
+    var typedTitle: String { model.title.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     func track(uploadID: UUID) {
         self.uploadID = uploadID
         model.uploadID = uploadID

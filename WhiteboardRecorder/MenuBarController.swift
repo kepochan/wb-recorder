@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import Network
+import os
 import UniformTypeIdentifiers
 
 @MainActor final class MenuBarController: NSObject {
@@ -32,7 +33,7 @@ import UniformTypeIdentifiers
         preferences: preferences, capture: capture)
     /// The stopped recording's assistant exchanges, until the configuration
     /// window confirms (they travel with the upload) or discards it.
-    private var finishedExchanges: [AssistantExchange] = []
+    var finishedExchanges: [AssistantExchange] = []
     /// Creates the private assistant notes once their meeting is uploaded.
     /// Built after the sandbox migration (`startAssistantNotes`), callbacks
     /// set before its first `resume()`.
@@ -211,8 +212,9 @@ import UniformTypeIdentifiers
                     finishedExchanges = assistant.takeExchanges()
                 } catch {
                     assistant.recordingStopped()
-                    // No upload follows a failed capture, so no note either.
-                    _ = assistant.takeExchanges()
+                    // No upload follows a failed capture, so no note either:
+                    // the answers go beside the audio, in the save folder.
+                    let exchanges = assistant.takeExchanges()
                     finishedExchanges = []
                     // stop() throws when the recording is not trustworthy. The
                     // error may still carry a partial file, which is kept as the
@@ -224,7 +226,10 @@ import UniformTypeIdentifiers
                     // effects — including opening the configuration window —
                     // must not run. The alert lets the partial file be saved.
                     apply(flow.handle(.captureFailed(message)))
-                    presentFailure(message)
+                    // Named like the partial file the failure alert will move there.
+                    let audio = preferences.saveFolder.appendingPathComponent("\(suggestedFileName()).m4a")
+                    let saved = saveExchanges(exchanges, title: "Meeting", startedAt: startedAt ?? Date(), beside: audio)
+                    presentFailure(saved.map { message + "\n\n" + $0 } ?? message)
                     return
                 }
 
@@ -356,16 +361,28 @@ import UniformTypeIdentifiers
         let publisher = AssistantNotePublisher(client: client)
         // All three before the first `resume()`: a warning found while loading
         // the queue (a corrupt file copied aside) is said there.
+        let log = Self.assistantNoteLog
         publisher.onPublished = { slug in
-            NSLog("Assistant note created: %@", slug)
+            log.notice("Assistant note created: \(slug, privacy: .public)")
         }
-        publisher.onWarning = { [weak self] message in
+        // Nothing lost: the note goes out tagged "meeting" only. A banner is enough.
+        publisher.onMissingTag = { [weak self] message in
+            log.notice("\(message, privacy: .public)")
             DispatchQueue.main.async {
                 self?.notifications.requestAuthorizationIfNeeded()
                 self?.notifications.post(title: "Assistant note", body: message)
             }
         }
+        // Everything else is about notes that could be lost: an alert, not a
+        // banner that may never show.
+        publisher.onWarning = { [weak self] message in
+            log.error("\(message, privacy: .public)")
+            DispatchQueue.main.async {
+                self?.showAlert(title: "Assistant note", message: message)
+            }
+        }
         publisher.onRefused = { [weak self] note, markdown, reason in
+            log.error("Assistant note for \(note.title, privacy: .public) refused: \(reason, privacy: .public)")
             DispatchQueue.main.async {
                 self?.assistantNoteRefused(note, markdown: markdown, reason: reason)
             }

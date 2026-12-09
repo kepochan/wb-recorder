@@ -105,3 +105,51 @@ private let t0 = Date(timeIntervalSince1970: 1_000_000)
     let dotted = AssistantNote.markdownFileURL(in: folder, title: "..", fileExists: { _ in false })
     #expect(dotted.lastPathComponent == "Meeting — assistant.md")
 }
+
+// MARK: - Writing the exchanges beside the audio
+
+private func scratchFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-md-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder
+}
+
+private let sample = [AssistantExchange(time: t0, action: "Prompt", spoken: "and the budget?",
+                                        answer: "About 10k.", failed: false)]
+
+@Test func theExchangesAreWrittenBesideTheAudio() throws {
+    let folder = try scratchFolder()
+    let audio = folder.appendingPathComponent("weekly-2026-12-09-1430.m4a")
+    let url = try #require(try AssistantNote.writeExchanges(sample, title: "Weekly", startedAt: t0, beside: audio))
+    #expect(url.deletingLastPathComponent().path == folder.path)
+    #expect(url.lastPathComponent == "weekly-2026-12-09-1430 — assistant.md")
+    let expected = PendingAssistantNote(workspaceID: "", title: "Weekly", startedAt: t0, meetingSlug: nil,
+                                        exchanges: sample).markdown
+    #expect(try String(contentsOf: url, encoding: .utf8) == expected)
+    #expect(expected.contains("About 10k."))
+}
+
+@Test func writingTheExchangesNeverOverwritesAFile() throws {
+    let folder = try scratchFolder()
+    let audio = folder.appendingPathComponent("weekly.m4a")
+    let existing = folder.appendingPathComponent("weekly — assistant.md")
+    try Data("keep me".utf8).write(to: existing)
+    let url = try #require(try AssistantNote.writeExchanges(sample, title: "Weekly", startedAt: t0, beside: audio))
+    #expect(url.lastPathComponent == "weekly — assistant 2.md")
+    #expect(try String(contentsOf: existing, encoding: .utf8) == "keep me")
+}
+
+@Test func noExchangesWriteNothing() throws {
+    let folder = try scratchFolder()
+    let url = try AssistantNote.writeExchanges([], title: "Weekly", startedAt: t0,
+                                               beside: folder.appendingPathComponent("weekly.m4a"))
+    #expect(url == nil)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+}
+
+@Test func writingIntoAMissingFolderCreatesIt() throws {
+    let folder = try scratchFolder().appendingPathComponent("not-yet")
+    let url = try #require(try AssistantNote.writeExchanges(sample, title: "Weekly", startedAt: t0,
+                                                           beside: folder.appendingPathComponent("weekly.m4a")))
+    #expect(FileManager.default.fileExists(atPath: url.path))
+}
