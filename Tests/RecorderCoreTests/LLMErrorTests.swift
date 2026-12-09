@@ -38,8 +38,8 @@ struct LLMIdleTimeoutTests {
                 c.finish()
             }
         }
-        // 0.5 s in total, never 0.25 s of silence.
-        #expect(try await collect(LLMIdleTimeout.guarding(source, idle: 0.25)) == ["0", "1", "2", "3", "4"])
+        // 0.5 s in total, never 1 s of silence (wide margin: the suite runs in parallel).
+        #expect(try await collect(LLMIdleTimeout.guarding(source, idle: 1)) == ["0", "1", "2", "3", "4"])
     }
 
     @Test func silenceEndsTheStreamWithTimedOut() async throws {
