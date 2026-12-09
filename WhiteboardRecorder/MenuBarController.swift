@@ -38,6 +38,9 @@ import UniformTypeIdentifiers
     /// Built after the sandbox migration (`startAssistantNotes`), callbacks
     /// set before its first `resume()`.
     private lazy var assistantNotes: AssistantNotePublisher = makeAssistantNotes()
+    /// Retry a paused assistant-note queue on wake and on a slow timer.
+    private var wakeObserver: NSObjectProtocol?
+    private var assistantNotesRetryTimer: Timer?
 
     private var client: WhiteboardClient {
         WhiteboardClient(baseURL: preferences.apiBaseURL, apiKey: { [keychain] in keychain.read() })
@@ -294,7 +297,7 @@ import UniformTypeIdentifiers
         finishedExchanges = []
         guard let fileURL = currentFileURL else {
             configurationWindow?.close()
-            showAlert(title: "Upload failed", message: APIError.fileMissing.message)
+            uploadNotQueued(configuration, exchanges: exchanges, message: APIError.fileMissing.message)
             return
         }
         do {
@@ -306,8 +309,20 @@ import UniformTypeIdentifiers
             configurationWindow?.track(uploadID: id)
         } catch {
             configurationWindow?.close()
-            showAlert(title: "Upload failed", message: (error as? APIError)?.message ?? error.localizedDescription)
+            uploadNotQueued(configuration, exchanges: exchanges,
+                            message: (error as? APIError)?.message ?? error.localizedDescription)
         }
+    }
+
+    /// No upload will carry the exchanges to a note: they go to the save
+    /// folder, named like the meeting's audio would be, and the alert says where.
+    private func uploadNotQueued(_ configuration: RecordingConfiguration, exchanges: [AssistantExchange],
+                                 message: String) {
+        let audio = preferences.saveFolder.appendingPathComponent(
+            "\(fileNameSlug(for: configuration.title, at: configuration.recordedAt)).m4a")
+        let saved = saveExchanges(exchanges, title: configuration.title,
+                                  startedAt: configuration.recordedAt, beside: audio)
+        showAlert(title: "Upload failed", message: saved.map { message + "\n\n" + $0 } ?? message)
     }
 
     private func makeUploads() -> UploadCoordinator {
@@ -354,6 +369,22 @@ import UniformTypeIdentifiers
     /// earlier run left unsent.
     func startAssistantNotes() {
         assistantNotes.resume()
+        // A paused queue (a 5xx blip, an outage) must not wait for the next
+        // launch or upload: it is retried on wake, when the network comes
+        // back (`resumePendingUploads`), and every 15 minutes while it holds notes.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.assistantNotes.resume() }
+        }
+        let timer = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.assistantNotes.hasPending else { return }
+                self.assistantNotes.resume()
+            }
+        }
+        timer.tolerance = 60
+        RunLoop.main.add(timer, forMode: .common)
+        assistantNotesRetryTimer = timer
     }
 
     private func makeAssistantNotes() -> AssistantNotePublisher {
@@ -428,18 +459,29 @@ import UniformTypeIdentifiers
     func resumePendingUploads() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
-            DispatchQueue.main.async { self?.uploads.networkChanged(isAvailable: available) }
+            DispatchQueue.main.async {
+                self?.uploads.networkChanged(isAvailable: available)
+                // A note paused on an outage goes as soon as it can.
+                if available { self?.assistantNotes.resume() }
+            }
         }
         pathMonitor.start(queue: .global(qos: .utility))
 
         let lost = uploads.resumeAfterLaunch()
         guard !lost.isEmpty else { return }
+        // Their answers will never reach a note: they go to the save folder,
+        // named like the meeting's audio would have been.
+        let saved = lost.compactMap { upload -> String? in
+            guard let exchanges = upload.assistantExchanges else { return nil }
+            let audio = preferences.saveFolder.appendingPathComponent(
+                "\(fileNameSlug(for: upload.configuration.title, at: upload.configuration.recordedAt)).m4a")
+            return saveExchanges(exchanges, title: upload.configuration.title,
+                                 startedAt: upload.configuration.recordedAt, beside: audio)
+        }
+        let titles = lost.map(\.configuration.title).joined(separator: "\n")
+        let message = "These recordings were waiting to be uploaded, but their audio file is gone:\n\n\(titles)"
         showAlert(title: "Uploads dropped",
-                  message: """
-                  These recordings were waiting to be uploaded, but their audio file is gone:
-
-                  \(lost.joined(separator: "\n"))
-                  """)
+                  message: ([message] + saved).joined(separator: "\n\n"))
     }
 
     // MARK: - Helpers
