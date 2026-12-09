@@ -34,7 +34,7 @@ private func pauseFirstUpload(_ session: FakeSession, _ coordinator: UploadCoord
     session.script = [Replies.started(), Replies.offset(4), Replies.offset(8), Replies.offset(10), Replies.created]
     let coordinator = makeCoordinator(session, in: directory)
     var completed: [String] = []
-    coordinator.onCompleted = { completed.append($0.configuration.title) }
+    coordinator.onCompleted = { upload, _ in completed.append(upload.configuration.title) }
     let file = try writeAudio(in: directory)
 
     let id = try coordinator.enqueue(fileURL: file, configuration: uploadTestConfiguration())
@@ -206,7 +206,7 @@ private func pauseFirstUpload(_ session: FakeSession, _ coordinator: UploadCoord
     var failures: [(String, UploadCoordinator.Failure)] = []
     coordinator.onFailed = { failures.append(($0.fileName, $1)) }
     var completed: [String] = []
-    coordinator.onCompleted = { completed.append($0.fileName) }
+    coordinator.onCompleted = { upload, _ in completed.append(upload.fileName) }
     _ = try await pauseFirstUpload(session, coordinator, in: directory)
     try coordinator.enqueue(fileURL: try writeAudio(named: "second.m4a", in: directory),
                             configuration: uploadTestConfiguration())
@@ -221,4 +221,28 @@ private func pauseFirstUpload(_ session: FakeSession, _ coordinator: UploadCoord
     #expect(completed == ["second.m4a"])
     #expect(coordinator.queue.isEmpty)
     #expect(requestLines(session).contains("PUT /recordings/uploads/up-2?offset=0"))
+}
+
+@MainActor @Test func completionPassesTheRecordingOn() async throws {
+    let directory = makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = FakeSession()
+    session.script = [Replies.started(), Replies.offset(4), Replies.offset(8), Replies.offset(10),
+                      .status(201, #"{"id":"r","noteId":"n","noteSlug":"daily","status":"pending"}"#)]
+    let coordinator = makeCoordinator(session, in: directory)
+    let exchange = AssistantExchange(time: Date(timeIntervalSince1970: 1_800_000_000), action: "Prompt",
+                                     spoken: "hello", answer: "hi", failed: false)
+    var received: [(PendingUpload, UploadedRecording?)] = []
+    coordinator.onCompleted = { received.append(($0, $1)) }
+
+    try coordinator.enqueue(fileURL: try writeAudio(in: directory), configuration: uploadTestConfiguration(),
+                            assistantExchanges: [exchange])
+    // Already on disk before the first request has been answered.
+    #expect(PendingUploadStore(fileURL: directory.appendingPathComponent("pending.json"))
+        .load().first?.assistantExchanges == [exchange])
+    await settle(coordinator)
+
+    #expect(received.count == 1)
+    #expect(received.first?.1 == UploadedRecording(id: "r", noteSlug: "daily", status: "pending"))
+    #expect(received.first?.0.assistantExchanges == [exchange])
 }

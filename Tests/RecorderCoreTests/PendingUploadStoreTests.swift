@@ -80,3 +80,36 @@ private func makeStore() -> (PendingUploadStore, URL) {
 
     #expect(store.load() == [first, second])
 }
+
+@Test func exchangesSurviveTheStore() throws {
+    let (store, directory) = makeStore()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let exchanges = [
+        AssistantExchange(time: Date(timeIntervalSince1970: 1_800_000_000), action: "Prompt",
+                          spoken: "what is a monad", answer: "A wrapper.", failed: false),
+        AssistantExchange(time: Date(timeIntervalSince1970: 1_800_000_060), action: "Panic",
+                          spoken: nil, answer: "", failed: true)]
+    let upload = PendingUpload(fileName: "a.m4a", size: 10, configuration: uploadTestConfiguration(),
+                               assistantExchanges: exchanges)
+
+    try store.save([upload])
+
+    #expect(store.load() == [upload])
+    #expect(store.load().first?.assistantExchanges == exchanges)
+}
+
+@Test func anOldQueueFileStillDecodes() throws {
+    // Shaped like 1.2.0's file: no assistantExchanges key at all.
+    let (store, directory) = makeStore()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try store.save([PendingUpload(fileName: "a.m4a", size: 10, configuration: uploadTestConfiguration())])
+    var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [[String: Any]])
+    entries[0].removeValue(forKey: "assistantExchanges")
+    try JSONSerialization.data(withJSONObject: entries).write(to: store.fileURL)
+    #expect(entries[0]["assistantExchanges"] == nil)
+
+    let loaded = store.load()
+
+    #expect(loaded.count == 1)
+    #expect(loaded.first?.assistantExchanges == nil)
+}

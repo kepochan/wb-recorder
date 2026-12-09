@@ -19,9 +19,15 @@ public struct PendingUpload: Codable, Equatable, Sendable, Identifiable {
     /// was created and its session since purged: uploading the file again
     /// would make a second note.
     public var completeSent: Bool
+    /// What the assistant said during the meeting, kept with the entry so the
+    /// private note can still be made after a quit or a night asleep, once
+    /// `complete` has given the meeting's slug. Nil: no note to make. Optional
+    /// in the file so a 1.2.0 queue, which has no such key, still decodes.
+    public var assistantExchanges: [AssistantExchange]?
 
     public init(id: UUID = UUID(), fileName: String, size: Int64, configuration: RecordingConfiguration,
-                uploadId: String? = nil, chunkSize: Int? = nil, completeSent: Bool = false) {
+                uploadId: String? = nil, chunkSize: Int? = nil, completeSent: Bool = false,
+                assistantExchanges: [AssistantExchange]? = nil) {
         self.id = id
         self.fileName = fileName
         self.size = size
@@ -29,6 +35,23 @@ public struct PendingUpload: Codable, Equatable, Sendable, Identifiable {
         self.uploadId = uploadId
         self.chunkSize = chunkSize
         self.completeSent = completeSent
+        self.assistantExchanges = assistantExchanges
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, fileName, size, configuration, uploadId, chunkSize, completeSent, assistantExchanges
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        fileName = try container.decode(String.self, forKey: .fileName)
+        size = try container.decode(Int64.self, forKey: .size)
+        configuration = try container.decode(RecordingConfiguration.self, forKey: .configuration)
+        uploadId = try container.decodeIfPresent(String.self, forKey: .uploadId)
+        chunkSize = try container.decodeIfPresent(Int.self, forKey: .chunkSize)
+        completeSent = try container.decode(Bool.self, forKey: .completeSent)
+        assistantExchanges = try container.decodeIfPresent([AssistantExchange].self, forKey: .assistantExchanges)
     }
 
     public func fileURL(in directory: URL) -> URL {
@@ -69,7 +92,8 @@ public struct PendingUploadStore: Sendable {
         configuration.sharingMode = Preferences.currentSharingMode(configuration.sharingMode)
         return PendingUpload(id: upload.id, fileName: upload.fileName, size: upload.size,
                              configuration: configuration, uploadId: upload.uploadId,
-                             chunkSize: upload.chunkSize, completeSent: upload.completeSent)
+                             chunkSize: upload.chunkSize, completeSent: upload.completeSent,
+                             assistantExchanges: upload.assistantExchanges)
     }
 
     private struct FailableEntry: Decodable {

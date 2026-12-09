@@ -294,7 +294,7 @@ import UniformTypeIdentifiers
         coordinator.notify = { [notifications] title, body in
             notifications.post(title: title, body: body)
         }
-        coordinator.onCompleted = { [weak self] upload in
+        coordinator.onCompleted = { [weak self] upload, _ in
             guard let self, self.configurationWindow?.uploadID == upload.id else { return }
             self.configurationWindow?.showUploadSucceeded()
         }

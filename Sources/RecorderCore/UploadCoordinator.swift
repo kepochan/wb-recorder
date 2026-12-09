@@ -33,7 +33,10 @@ public final class UploadCoordinator: ObservableObject {
     @Published public private(set) var activity: Activity = .idle
     @Published public private(set) var queue: [PendingUpload]
 
-    public var onCompleted: ((PendingUpload) -> Void)?
+    /// Carries the recording `complete` created (nil when the server's answer
+    /// could not be read): its `noteSlug` is the meeting's note, which the
+    /// assistant note links back to.
+    public var onCompleted: ((PendingUpload, UploadedRecording?) -> Void)?
     /// The upload has left the queue; its file is still in the working folder
     /// and is now the app's to keep, retry or move.
     public var onFailed: ((PendingUpload, Failure) -> Void)?
@@ -72,11 +75,15 @@ public final class UploadCoordinator: ObservableObject {
     /// The file must sit in the working folder the coordinator was given; it is
     /// remembered by name only.
     @discardableResult
-    public func enqueue(fileURL: URL, configuration: RecordingConfiguration) throws -> UUID {
+    public func enqueue(fileURL: URL, configuration: RecordingConfiguration,
+                        assistantExchanges: [AssistantExchange]? = nil) throws -> UUID {
         let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0 else { throw APIError.fileMissing }
-        let upload = PendingUpload(fileName: fileURL.lastPathComponent, size: size, configuration: configuration)
+        // The exchanges join the entry before `save()` and any network call,
+        // so they outlive a crash mid-upload.
+        let upload = PendingUpload(fileName: fileURL.lastPathComponent, size: size, configuration: configuration,
+                                   assistantExchanges: assistantExchanges)
         queue.append(upload)
         save()
         pump()
@@ -203,10 +210,10 @@ public final class UploadCoordinator: ObservableObject {
         let title = upload.configuration.title
 
         switch outcome {
-        case .completed:
+        case let .completed(recording):
             try? FileManager.default.removeItem(at: upload.fileURL(in: directory))
             remove(id)
-            onCompleted?(upload)
+            onCompleted?(upload, recording)
         case let .paused(detail):
             activity = .paused(id: id, title: title, message: detail)
             notify?("Upload paused",
