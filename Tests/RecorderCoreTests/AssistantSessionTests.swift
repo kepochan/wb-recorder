@@ -69,15 +69,27 @@ import Testing
         #expect(session.state == .answering)
 
         _ = session.handle(.answerFinished)
-        #expect(session.handle(.analyzeTapped) == [.send(.analyze(theirPassage: "We could open an office in Tokyo."))])
+        #expect(session.handle(.analyzeTapped) == [.send(.analyze(
+            theirPassage: "We could open an office in Tokyo.",
+            recentExchange: "[eux] We could open an office in Tokyo."))])
     }
 
-    @Test func analyzeWithoutAnyThemPassageSaysSo() {
+    /// Alone, or in a room where the Mac stays silent, nothing is ever tagged
+    /// "eux": Analyze then works on the recent exchange instead of refusing.
+    @Test func analyzeWithoutAnyThemPassageAnalyzesTheRecentExchange() {
         let words = transcript(.me)
-        words.append(TranscriptDelta(audioTime: 5, text: "Only me so far."))
-        let session = AssistantSession(transcript: words, now: { 10 })
+        words.append(TranscriptDelta(audioTime: 5, text: "Too old to count."))
+        words.append(TranscriptDelta(audioTime: 300, text: "Only me so far."))
+        let session = AssistantSession(transcript: words, now: { 310 })
 
-        #expect(session.handle(.analyzeTapped) == [.showMessage("Nothing from the others yet")])
+        #expect(session.handle(.analyzeTapped) == [.send(.analyze(theirPassage: nil, recentExchange: "[moi] Only me so far."))])
+        #expect(session.state == .answering)
+    }
+
+    @Test func analyzeWithNothingTranscribedSaysSo() {
+        let session = AssistantSession(transcript: transcript(), now: { 10 })
+
+        #expect(session.handle(.analyzeTapped) == [.showMessage("Nothing to analyze yet")])
         #expect(session.state == .idle)
     }
 

@@ -41,7 +41,9 @@ public final class AssistantSession {
     /// The model emits words about 1.2 s after they are spoken; reading the
     /// span a little later than that catches the last words before the tap.
     public static let promptWait: TimeInterval = 1.5
-    public static let nothingFromOthers = "Nothing from the others yet"
+    public static let nothingToAnalyze = "Nothing to analyze yet"
+    /// What Analyze looks back over, around the others' last passage or on its own.
+    public static let analyzeWindow: TimeInterval = 180
     public static let nothingHeard = "Nothing was heard between the two taps"
 
     public private(set) var state: State = .idle
@@ -102,11 +104,14 @@ public final class AssistantSession {
             return [.send(.panic(lastMinute: transcript.lastMinute(now: now())))]
 
         case (.idle, .analyzeTapped):
-            guard let passage = transcript.lastThemPassage() else {
-                return [.showMessage(Self.nothingFromOthers)]
+            let end = now()
+            let recent = transcript.text(from: max(0, end - Self.analyzeWindow), to: end)
+            let passage = transcript.lastThemPassage()
+            guard passage != nil || !recent.isEmpty else {
+                return [.showMessage(Self.nothingToAnalyze)]
             }
             state = .answering
-            return [.send(.analyze(theirPassage: passage))]
+            return [.send(.analyze(theirPassage: passage, recentExchange: recent))]
 
         case (.answering, .answerFinished):
             state = .idle

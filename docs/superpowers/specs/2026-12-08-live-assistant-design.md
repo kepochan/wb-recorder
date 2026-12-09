@@ -142,7 +142,7 @@ Tous envoient au LLM l'historique complet de la réunion (étiqueté) plus :
 |---|---|---|
 | **Prompt** | 1er clic = début, 2e clic = fin. Le texte transcrit entre les deux, après une attente de ~1,5 s (retard du modèle) au 2e clic. L'utilisateur ne s'adresse pas forcément à l'IA (il peut parler à son interlocuteur ou penser tout haut) : le LLM devine l'intention. | Une réponse qui tient compte de toute la réunion. |
 | **Panique** | La dernière minute d'échange. | **Une** phrase intelligente à dire, dans la langue parlée à ce moment-là. Vite. |
-| **Analyse** | Le dernier passage `[eux]`. | Une analyse courte de ce que les autres viennent de dire, dans la langue de travail de l'utilisateur. |
+| **Analyse** | Le dernier passage `[eux]` s'il y en a un, et les 3 dernières minutes d'échange. Sans passage `[eux]` (seul, ou en présentiel), seulement les 3 dernières minutes. | Une analyse courte de ce que les autres viennent de dire, ou à défaut des dernières minutes, dans la langue de travail de l'utilisateur. |
 
 Une heure de réunion ≈ 15 000 tokens : on envoie tout, sans résumé. Avec
 « Claude sur la machine », la session reste ouverte : la transcription est
