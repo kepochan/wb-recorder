@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// `SpeakerLabeler` is a value type mutated from the transcriber's pump thread
 /// (levels) and read from its reader thread (labels, under the transcript's
@@ -55,6 +56,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         /// `uv sync` of an updated worker running before its launch.
         var updatingWorker = false
         var tasks: [Task<Void, Never>] = []
+        /// A failed write of the live file is logged once per meeting.
+        var liveFileErrorLogged = false
 
         init(startedAt: Date, ring: LiveAudioRing, labeler: SharedSpeakerLabeler,
              transcript: MeetingTranscript, transcriber: VoxtralTranscriber, llm: LLMClient) {
@@ -92,6 +95,11 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private let stoppingTranscribers = StoppingWorkers<VoxtralTranscriber> { $0.isWorkerAlive }
     /// This recording's requests that reached Claude, for the private note.
     private var exchanges = AssistantExchangeRecorder()
+    /// The running meeting as a local file for a Claude Code skill; removed on
+    /// every way out of the assistant.
+    private let liveFile = LiveMeetingFile()
+    private static let liveFileLog = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "live-file")
+    private static let liveFileInterval: UInt64 = 2_000_000_000
 
     init(preferences: Preferences, capture: CoreAudioCapture) {
         self.preferences = preferences
@@ -161,6 +169,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         pendingRing = nil
         pendingWorkerSync = false
         wanted = false
+        removeLiveFile()
     }
 
     /// After `capture.start()` returned.
@@ -199,6 +208,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             tearDown(live)
         }
         live = nil
+        removeLiveFile()
         window?.close()
     }
 
@@ -258,6 +268,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let live = Live(startedAt: startedAt, ring: ring, labeler: labeler,
                         transcript: transcript, transcriber: transcriber, llm: llm)
         self.live = live
+        startLiveFile(live)
 
         // Pump thread; the labeler has its own lock and touches no UI.
         transcriber.onLevels = { levels in labeler.add(levels) }
@@ -322,6 +333,36 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 self.launch(live)
             }
         })
+    }
+
+    /// Rewrites the live file every 2 s (it only touches the disk when the
+    /// content changed). Cancelled by `tearDown`, before the file is removed.
+    private func startLiveFile(_ live: Live) {
+        live.tasks.append(Task { [weak self, weak live] in
+            while !Task.isCancelled {
+                guard let self, let live, self.live === live else { return }
+                let content = LiveMeetingFile.markdown(startedAt: live.startedAt, updatedAt: Date(),
+                                                       transcript: live.transcript.rendered(),
+                                                       exchanges: self.exchanges.snapshot())
+                do {
+                    try self.liveFile.update(content)
+                } catch {
+                    if !live.liveFileErrorLogged {
+                        live.liveFileErrorLogged = true
+                        Self.liveFileLog.error("Could not write the live meeting file: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+                try? await Task.sleep(nanoseconds: Self.liveFileInterval)
+            }
+        })
+    }
+
+    private func removeLiveFile() {
+        do {
+            try liveFile.remove()
+        } catch {
+            Self.liveFileLog.error("Could not remove the live meeting file: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func launch(_ live: Live) {
@@ -507,6 +548,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         _ = failed.session.handle(.recordingStopped)
         tearDown(failed)
         live = nil
+        removeLiveFile()
         model.status = Self.stoppedMessage
         model.detail = detail
         model.statusIsError = true

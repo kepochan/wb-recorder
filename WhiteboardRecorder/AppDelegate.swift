@@ -40,6 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // recordings sweep read anything: the sandboxed versions kept all of
         // it in their container.
         SandboxMigration.forThisApp().runIfNeeded()
+        // A crash or force quit can leave the last meeting's live file behind.
+        do { try LiveMeetingFile().remove() } catch {
+            NSLog("Could not remove the stale live meeting file: \(error.localizedDescription)")
+        }
         let controller = MenuBarController()
         menuBarController = controller
         // Deferred so the status item is on screen before a modal alert can
