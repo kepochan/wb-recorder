@@ -17,6 +17,7 @@ struct PreferencesView: View {
                 }
                 Text("Whiteboard → Settings → API keys. Scopes: recordings:read and recordings:write to upload, plus notes:read so the app can offer the workspace's tags.")
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(.secondary)
 
                 TextField("API URL", text: $model.apiBaseURL)
@@ -35,6 +36,7 @@ struct PreferencesView: View {
                 if model.workspaces.isEmpty {
                     Text("Paste your API key and click Test to load your workspaces.")
                         .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(.secondary)
                 }
 
@@ -52,14 +54,19 @@ struct PreferencesView: View {
                 Section {
                     experimental
                 } header: {
-                    Text("Experimental").font(.headline).padding(.top, 8)
+                    Text("Experimental")
                 }
             }
+            // Grouped, like System Settings: label and control share one row
+            // width, so long labels and help lines wrap instead of pushing the
+            // form wider than the window and getting clipped.
+            .formStyle(.grouped)
 
             if let result = model.testResult {
                 Label(result, systemImage: model.testSucceeded == true
                       ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(model.testSucceeded == true ? Color.green : Color.red)
             }
             if let error = model.saveError {
@@ -81,9 +88,9 @@ struct PreferencesView: View {
             }
         }
         .padding(20)
-        // minWidth, not width: a hard width clamps the content to a size
-        // smaller than it needs and clips it on both sides.
-        .frame(minWidth: 480)
+        // A fixed size: the grouped form scrolls inside it, so the window
+        // never has to guess a height from content that keeps changing.
+        .frame(width: 620, height: 760)
         .task { await model.test() }
         .onChange(of: model.installError) { _, _ in onContentChange() }
     }
@@ -96,6 +103,7 @@ struct PreferencesView: View {
             .disabled(!model.assistantInstalled)
         Text("Uses about 6 GB of memory and most of the GPU while recording. Apple Silicon only.")
             .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.secondary)
 
         HStack {
@@ -103,10 +111,12 @@ struct PreferencesView: View {
                 ProgressView(value: progress)
                 Text(progress < 1 ? "\(Int(progress * 100)) %" : "Setting up Python…")
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(.secondary)
             } else {
                 Text(model.assistantInstalled ? "Speech model installed." : "Speech model not installed (4.4 GB).")
                     .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(model.assistantInstalled ? "Update" : "Install…") { model.installAssistant() }
@@ -134,6 +144,7 @@ struct PreferencesView: View {
 
         Text("The speech model is a modified version of Voxtral by Mistral AI, licensed under the Apache License 2.0.")
             .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.secondary)
     }
 }
