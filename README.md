@@ -129,6 +129,16 @@ so, and the recording continues.
   audio in the save folder, `<audio name> — assistant.md`; if Whiteboard
   refuses the note, the app offers to save it as a Markdown file there too.
   **Discard** drops the answers too.
+- **`/wb-meeting` in Claude Code.** While a recording with the live assistant
+  runs, the app keeps the meeting (live transcript, `[moi]`/`[eux]` speaker
+  labels, and the assistant's exchanges) in
+  `~/Library/Application Support/WhiteboardRecorder/Live/meeting.md`, and
+  deletes it when the recording stops. **Preferences… → Experimental → Use the
+  live meeting from Claude Code** installs a user skill
+  (`~/.claude/skills/wb-meeting`); in any Claude Code session, inside the repo
+  you are in, `/wb-meeting [question]` answers the latest technical question
+  raised in the meeting by reading that repo's code. The same button updates
+  or removes the skill.
 - The speech model is a modified version of
   Voxtral by **Mistral AI**, licensed under the **Apache
   License 2.0**.

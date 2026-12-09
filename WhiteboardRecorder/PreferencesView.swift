@@ -142,6 +142,25 @@ struct PreferencesView: View {
             }
         }
 
+        HStack {
+            Text("Use the live meeting from Claude Code: /wb-meeting")
+            Spacer()
+            if model.skillState == .outdated {
+                Button("Remove") { model.removeSkill() }
+            }
+            Button(model.skillState == .notInstalled ? "Install"
+                   : model.skillState == .outdated ? "Update" : "Remove") {
+                if model.skillState == .current { model.removeSkill() } else { model.installSkill() }
+            }
+        }
+        Text("Adds a skill to ~/.claude/skills. Works in any Claude Code session while a recording with the live assistant runs.")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.secondary)
+        if let error = model.skillError {
+            Text(error).font(.caption).foregroundStyle(.red)
+        }
+
         Text("The speech model is a modified version of Voxtral by Mistral AI, licensed under the Apache License 2.0.")
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)

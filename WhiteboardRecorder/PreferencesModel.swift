@@ -31,6 +31,8 @@ final class PreferencesModel: ObservableObject {
     @Published var installError: String?
     /// Install/Update is refused while recording (set by the menu bar).
     @Published var isRecording = false
+    @Published var skillState: WbMeetingSkill.State = .notInstalled
+    @Published var skillError: String?
 
     private let preferences: Preferences
     private let keychain: KeychainStore
@@ -62,6 +64,8 @@ final class PreferencesModel: ObservableObject {
         // removed by hand (or a newer version not yet fetched) turns it off.
         liveAssistantEnabled = preferences.liveAssistantEnabled && assistantInstalled
         if installProgress == nil { installError = nil }
+        skillState = Self.currentSkillState()
+        skillError = nil
         testResult = nil
         testSucceeded = nil
         saveError = nil
@@ -185,6 +189,27 @@ final class PreferencesModel: ObservableObject {
                 installError = Self.describe(error)
             }
         }
+    }
+
+    private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+
+    private static func currentSkillState() -> WbMeetingSkill.State {
+        WbMeetingSkill.state(home: home, liveFile: LiveMeetingFile.defaultURL)
+    }
+
+    /// Install or update the `/wb-meeting` Claude Code skill (only from its button).
+    func installSkill() {
+        skillError = nil
+        do { try WbMeetingSkill.install(home: Self.home, liveFile: LiveMeetingFile.defaultURL) }
+        catch { skillError = "The skill could not be installed: \(error.localizedDescription)" }
+        skillState = Self.currentSkillState()
+    }
+
+    func removeSkill() {
+        skillError = nil
+        do { try WbMeetingSkill.remove(home: Self.home) }
+        catch { skillError = "The skill could not be removed: \(error.localizedDescription)" }
+        skillState = Self.currentSkillState()
     }
 
     private static func describe(_ error: Error) -> String {
