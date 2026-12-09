@@ -515,11 +515,13 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         guard let live else {
             model.canRequest = false
             model.canTapPrompt = false
+            model.isBusy = false
             return
         }
         let ready = live.transcriberRunning && live.llmReady
         model.canRequest = ready && live.session.canRequest
         model.canTapPrompt = ready && live.session.canTapPrompt
+        model.isBusy = !ready || live.updatingWorker || live.session.state == .answering || isWaiting(live)
         if live.updatingWorker {
             model.status = "Updating the speech worker…"
         } else if !live.transcriberRunning {
@@ -529,7 +531,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         } else if live.session.state == .answering || isWaiting(live) {
             model.status = "Asking Claude…"
         } else if model.promptOpen {
-            model.status = "Listening to your prompt — tap Stop prompt when done"
+            model.status = "Listening to your prompt — click the mic again when done"
         } else {
             model.status = "Listening"
         }
@@ -546,6 +548,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.status = Self.unavailableMessage
         model.detail = reason
         model.statusIsError = true
+        model.isBusy = false
         model.canRequest = false
         model.canTapPrompt = false
         model.promptOpen = false
@@ -562,6 +565,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.status = Self.stoppedMessage
         model.detail = detail
         model.statusIsError = true
+        model.isBusy = false
         model.canRequest = false
         model.canTapPrompt = false
         model.promptOpen = false
