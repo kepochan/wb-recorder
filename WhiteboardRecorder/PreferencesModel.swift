@@ -25,6 +25,7 @@ final class PreferencesModel: ObservableObject {
     @Published var assistantBackend = "local-claude"
     @Published var anthropicKey = ""
     @Published var analysisLanguage = "fr"
+    @Published var assistantVocabulary = ""
     @Published var assistantInstalled = false
     /// Non-nil while the install runs: the fraction of the model downloaded.
     @Published var installProgress: Double?
@@ -59,6 +60,7 @@ final class PreferencesModel: ObservableObject {
         anthropicKey = anthropicKeychain.read() ?? ""
         assistantBackend = preferences.assistantBackend
         analysisLanguage = preferences.analysisLanguage
+        assistantVocabulary = preferences.assistantVocabulary
         assistantInstalled = AssistantInstaller.isInstalled()
         // The switch is only on when there is something to run: a model
         // removed by hand (or a newer version not yet fetched) turns it off.
@@ -116,6 +118,7 @@ final class PreferencesModel: ObservableObject {
         preferences.liveAssistantEnabled = liveAssistantEnabled && assistantInstalled
         preferences.assistantBackend = assistantBackend
         preferences.analysisLanguage = analysisLanguage
+        preferences.assistantVocabulary = assistantVocabulary
         let trimmedAnthropicKey = anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedAnthropicKey.isEmpty {
             anthropicKeychain.delete()

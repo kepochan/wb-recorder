@@ -133,6 +133,20 @@ public final class Preferences {
         set { defaults.set(newValue, forKey: "analysisLanguage") }
     }
 
+    /// Names the speech recognition mishears (the company, products,
+    /// people), comma-separated as typed; the assistant is told to spell
+    /// them exactly like this.
+    public var assistantVocabulary: String {
+        get { defaults.string(forKey: "assistantVocabulary") ?? "" }
+        set { defaults.set(newValue, forKey: "assistantVocabulary") }
+    }
+
+    public var assistantVocabularyTerms: [String] {
+        assistantVocabulary.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     public static let assistantBackends = ["local-claude", "api"]
     public static let analysisLanguages = ["fr", "en", "ja"]
 

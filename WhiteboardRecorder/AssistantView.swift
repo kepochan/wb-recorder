@@ -145,12 +145,18 @@ struct AssistantView: View {
                 if model.answers.isEmpty {
                     emptyState
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(model.answers) { answer in
-                            entry(answer, isLatest: answer.id == model.answers.last?.id)
-                                .id(answer.id)
+                            VStack(alignment: .leading, spacing: 0) {
+                                if answer.id != model.answers.first?.id {
+                                    Divider().padding(.vertical, 16)
+                                }
+                                entry(answer, isLatest: answer.id == model.answers.last?.id)
+                            }
+                            .id(answer.id)
                         }
                     }
+                    .readableColumn()
                     .padding(.horizontal, 14)
                     .padding(.vertical, 14)
                 }
@@ -170,21 +176,11 @@ struct AssistantView: View {
             Text("\(Self.timeFormat.string(from: answer.time)) · \(answer.action)")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-            if let spoken = answer.spoken, !spoken.isEmpty {
-                Text(spoken)
-                    .font(.callout)
-                    .italic()
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Text(answer.text.isEmpty ? "…" : answer.text)
-                // The latest answer is the one read mid-sentence: larger, full contrast.
-                .font(isLatest ? .title3 : .body)
-                .foregroundStyle(answer.isNote || !isLatest ? Color.secondary : Color.primary)
-                .lineSpacing(2)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // No transcript in the window: what the user said stays out of it.
+            AnswerText(text: answer.text.isEmpty ? "…" : answer.text,
+                       // The latest answer is the one read mid-sentence: larger, full contrast.
+                       font: isLatest ? .title3 : .body,
+                       color: answer.isNote || !isLatest ? .secondary : .primary)
         }
     }
 
@@ -196,8 +192,8 @@ struct AssistantView: View {
             hint("Field", "type a question; Shift-Return for a new line.")
         }
         .font(.callout)
+        .readableColumn()
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func hint(_ name: String, _ text: String) -> some View {
@@ -232,6 +228,7 @@ struct AssistantView: View {
 
             composer
         }
+        .readableColumn()
         .padding(12)
         .background(.bar)
     }
@@ -312,5 +309,82 @@ private struct DockButtonStyle: ButtonStyle {
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .opacity(isEnabled ? 1 : 0.4)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private extension View {
+    /// About 80 characters a line, centred: a wide window must not turn an
+    /// answer into 200-character lines, nor stretch the buttons across it.
+    func readableColumn() -> some View {
+        frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// Claude's answer, with the light Markdown it is asked to use: paragraphs,
+/// `- ` and `1. ` lists, **bold** and *italic*. A heading is shown as a bold
+/// line. Rendered as it streams, so half-written syntax degrades to text.
+struct AnswerText: View {
+    let text: String
+    let font: Font
+    let color: Color
+
+    private enum Block { case paragraph(String), item(marker: String, String), gap }
+
+    private var blocks: [Block] {
+        var out: [Block] = []
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                if case .gap? = out.last {} else if !out.isEmpty { out.append(.gap) }
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+                out.append(.item(marker: "•", String(line.dropFirst(2))))
+            } else if let (number, rest) = Self.numbered(line) {
+                out.append(.item(marker: "\(number).", rest))
+            } else if line.hasPrefix("#") {
+                out.append(.paragraph("**" + line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces) + "**"))
+            } else {
+                out.append(.paragraph(line))
+            }
+        }
+        return out
+    }
+
+    /// "12. text" or "3) text" → (12, "text").
+    private static func numbered(_ line: String) -> (Int, String)? {
+        let digits = line.prefix(while: \.isNumber)
+        guard (1...2).contains(digits.count), let number = Int(digits) else { return nil }
+        let rest = line.dropFirst(digits.count)
+        guard rest.hasPrefix(". ") || rest.hasPrefix(") ") else { return nil }
+        return (number, String(rest.dropFirst(2)))
+    }
+
+    private func inline(_ string: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return Text((try? AttributedString(markdown: string, options: options)) ?? AttributedString(string))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .gap:
+                    Color.clear.frame(height: 6)
+                case .paragraph(let string):
+                    inline(string).fixedSize(horizontal: false, vertical: true)
+                case .item(let marker, let string):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(marker).foregroundStyle(.secondary)
+                        inline(string).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, 2)
+                }
+            }
+        }
+        .font(font)
+        .foregroundStyle(color)
+        .lineSpacing(2)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

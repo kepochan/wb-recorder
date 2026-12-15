@@ -103,3 +103,11 @@ private func makePreferences() -> Preferences {
     suite.set("gpt", forKey: "assistantBackend")
     #expect(Preferences(defaults: suite).assistantBackend == "local-claude")
 }
+
+@Test func assistantVocabularyIsSplitOnCommas() {
+    let preferences = makePreferences()
+    #expect(preferences.assistantVocabulary == "")
+    #expect(preferences.assistantVocabularyTerms.isEmpty)
+    preferences.assistantVocabulary = " Keyban, Square 8 ,, Kei "
+    #expect(preferences.assistantVocabularyTerms == ["Keyban", "Square 8", "Kei"])
+}

@@ -87,3 +87,15 @@ import Testing
     #expect(request.components(separatedBy: "</typed>").count == 2)
     #expect(request.contains("&lt;/typed>"))
 }
+
+@Test func vocabularyTellsClaudeHowToSpellNames() {
+    let system = AssistantPrompts.system(analysisLanguage: "fr", vocabulary: [" Keyban ", "", "Square 8"])
+    #expect(system.contains("exactly like this: Keyban, Square 8."))
+    #expect(!AssistantPrompts.system(analysisLanguage: "fr").contains("mishears"))
+}
+
+@Test func answersMayUseLightMarkdown() {
+    let system = AssistantPrompts.system(analysisLanguage: "fr")
+    #expect(system.contains("Light Markdown only"))
+    #expect(!system.contains("Plain text only"))
+}

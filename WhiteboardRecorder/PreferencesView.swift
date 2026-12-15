@@ -161,6 +161,12 @@ struct PreferencesView: View {
             Text(error).font(.caption).foregroundStyle(.red)
         }
 
+        TextField("Names to spell right", text: $model.assistantVocabulary, prompt: Text("Keyban, Square 8"))
+        Text("Comma-separated. The transcript often mishears names; the assistant is told to spell these exactly. Used from the next recording.")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.secondary)
+
         Text("The speech model is a modified version of Voxtral by Mistral AI, licensed under the Apache License 2.0.")
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)

@@ -389,7 +389,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
     private func startLLM(_ live: Live) {
         let llm = live.llm
-        let system = AssistantPrompts.system(analysisLanguage: preferences.analysisLanguage)
+        let system = AssistantPrompts.system(analysisLanguage: preferences.analysisLanguage,
+                                             vocabulary: preferences.assistantVocabularyTerms)
         live.tasks.append(Task { [weak self, weak live] in
             do {
                 try await llm.start(system: system)
