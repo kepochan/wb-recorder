@@ -14,13 +14,25 @@ final class AssistantWindowController: NSWindowController {
         window.title = "Assistant"
         window.isReleasedWhenClosed = false
         window.contentView = FirstClickHostingView(rootView: AssistantView(model: model))
-        window.setContentSize(NSSize(width: 380, height: 460))
-        // Restores the saved frame when there is one; otherwise centres it once.
+        window.setContentSize(NSSize(width: AssistantView.columnWindowWidth, height: 560))
+        // Restores the saved position and height when there are some;
+        // otherwise centres it once.
         if !window.setFrameUsingName("AssistantWindow") {
             window.center()
         }
         window.setFrameAutosaveName("AssistantWindow")
         super.init(window: window)
+    }
+
+    /// Each meeting starts with the window as wide as the answers' column:
+    /// wider only adds empty margins. Position and height stay as saved.
+    private func fitWidthToColumn() {
+        guard let window else { return }
+        var content = window.contentRect(forFrameRect: window.frame)
+        guard content.width != AssistantView.columnWindowWidth else { return }
+        content.size.width = AssistantView.columnWindowWidth
+        let frame = window.frameRect(forContentRect: content)
+        window.setFrame(frame, display: true)
     }
 
     @available(*, unavailable)
@@ -29,6 +41,7 @@ final class AssistantWindowController: NSWindowController {
     /// Brought to the front without activating the app, so the meeting app
     /// (and the configuration window that opens with the recording) keep focus.
     func present() {
+        if window?.isVisible != true { fitWidthToColumn() }
         window?.orderFrontRegardless()
     }
 }

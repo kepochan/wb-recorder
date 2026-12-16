@@ -56,6 +56,11 @@ import SwiftUI
 /// control lives in one dock at the bottom, so the eye and the pointer go to
 /// a single place.
 struct AssistantView: View {
+    /// The answers' readable column (about 80 characters a line).
+    static let columnWidth: CGFloat = 680
+    /// The window width that fits the column and its 14 pt side margins.
+    static let columnWindowWidth: CGFloat = columnWidth + 28
+
     @ObservedObject var model: AssistantViewModel
     @State private var typed = ""
     @FocusState private var fieldFocused: Bool
@@ -327,7 +332,7 @@ private extension View {
     /// About 80 characters a line, centred: a wide window must not turn an
     /// answer into 200-character lines, nor stretch the buttons across it.
     func readableColumn() -> some View {
-        frame(maxWidth: 680, alignment: .leading)
+        frame(maxWidth: AssistantView.columnWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
     }
 }
@@ -444,7 +449,7 @@ struct AnswerText: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSTextView {
-        let view = NSTextView()
+        let view = AnswerTextView()
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
@@ -472,43 +477,78 @@ struct AnswerText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
-        // An ideal-size query (no width) must not resize the view: it would
-        // keep laying out for that width and clip its lines.
-        guard let width = proposal.width, width.isFinite, width > 0,
-              let container = view.textContainer, let layout = view.layoutManager else {
-            return CGSize(width: proposal.width ?? 680, height: 1)
-        }
-        if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: view.frame.height)) }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 680
+        // Measured on a copy, never by resizing the view itself: a view
+        // resized here keeps a stale height while the answer streams, spills
+        // out of its slot and swallows the clicks meant for the Copy button.
+        let storage = NSTextStorage(attributedString: attributed())
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
-        let height = ceil(layout.usedRect(for: container).height)
-        return CGSize(width: width, height: max(height, 1))
+        return CGSize(width: width, height: max(ceil(layout.usedRect(for: container).height), 1))
     }
+}
+
+/// Selectable on the first click even while the meeting app is active.
+final class AnswerTextView: NSTextView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// Copies one answer; the icon turns into a check for a moment so the click
 /// is seen without a toast.
-private struct CopyButton: View {
+///
+/// An AppKit button: the window sits beside a video call and is rarely key,
+/// and inside the answers list a SwiftUI button sits under an internal
+/// container that refuses the first click, so it only brought the window
+/// forward. This one takes the first click.
+private struct CopyButton: NSViewRepresentable {
     let text: String
-    @State private var copied = false
 
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
-    var body: some View {
-        Button {
-            Self.copy(text)
-            copied = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-        } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                .font(.caption)
-                .foregroundStyle(copied ? Color.green : Color.secondary)
-                .contentShape(Rectangle())
+    final class Button: NSButton {
+        var text = ""
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        func show(copied: Bool) {
+            image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
+            let font = NSFont.preferredFont(forTextStyle: .caption1)
+            attributedTitle = NSAttributedString(string: copied ? "Copied" : "Copy", attributes: [
+                .font: font,
+                .foregroundColor: copied ? NSColor.systemGreen : NSColor.secondaryLabelColor,
+            ])
+            contentTintColor = copied ? .systemGreen : .secondaryLabelColor
         }
-        .buttonStyle(.plain)
-        .help("Copy this answer")
+
+        @objc func copyText() {
+            CopyButton.copy(text)
+            show(copied: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.show(copied: false) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Button {
+        let button = Button()
+        button.isBordered = false
+        button.imagePosition = .imageLeading
+        button.imageHugsTitle = true
+        button.target = button
+        button.action = #selector(Button.copyText)
+        button.toolTip = "Copy this answer"
+        button.setAccessibilityLabel("Copy answer")
+        button.show(copied: false)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    func updateNSView(_ button: Button, context: Context) {
+        button.text = text
     }
 }
