@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor final class AssistantViewModel: ObservableObject {
@@ -173,14 +174,24 @@ struct AssistantView: View {
 
     private func entry(_ answer: AssistantViewModel.Answer, isLatest: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(Self.timeFormat.string(from: answer.time)) · \(answer.action)")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(Self.timeFormat.string(from: answer.time)) · \(answer.action)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if !answer.text.isEmpty {
+                    CopyButton(text: AnswerText.plainText(answer.text))
+                }
+            }
             // No transcript in the window: what the user said stays out of it.
             AnswerText(text: answer.text.isEmpty ? "…" : answer.text,
                        // The latest answer is the one read mid-sentence: larger, full contrast.
-                       font: isLatest ? .title3 : .body,
-                       color: answer.isNote || !isLatest ? .secondary : .primary)
+                       large: isLatest,
+                       secondary: answer.isNote || !isLatest)
+        }
+        .contextMenu {
+            Button("Copy answer") { CopyButton.copy(AnswerText.plainText(answer.text)) }
+                .disabled(answer.text.isEmpty)
         }
     }
 
@@ -324,14 +335,19 @@ private extension View {
 /// Claude's answer, with the light Markdown it is asked to use: paragraphs,
 /// `- ` and `1. ` lists, **bold** and *italic*. A heading is shown as a bold
 /// line. Rendered as it streams, so half-written syntax degrades to text.
-struct AnswerText: View {
+///
+/// Drawn by an AppKit text view rather than SwiftUI `Text`: SwiftUI's text
+/// selection does not work in this scrolling list on macOS, and never spans
+/// several paragraphs. Here any part of an answer can be selected and copied.
+struct AnswerText: NSViewRepresentable {
     let text: String
-    let font: Font
-    let color: Color
+    /// The latest answer, read mid-sentence: one size up.
+    let large: Bool
+    let secondary: Bool
 
-    private enum Block { case paragraph(String), item(marker: String, String), gap }
+    enum Block: Equatable { case paragraph(String), item(marker: String, String), gap }
 
-    private var blocks: [Block] {
+    static func blocks(_ text: String) -> [Block] {
         var out: [Block] = []
         for raw in text.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
@@ -339,7 +355,7 @@ struct AnswerText: View {
                 if case .gap? = out.last {} else if !out.isEmpty { out.append(.gap) }
             } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
                 out.append(.item(marker: "•", String(line.dropFirst(2))))
-            } else if let (number, rest) = Self.numbered(line) {
+            } else if let (number, rest) = numbered(line) {
                 out.append(.item(marker: "\(number).", rest))
             } else if line.hasPrefix("#") {
                 out.append(.paragraph("**" + line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces) + "**"))
@@ -348,6 +364,22 @@ struct AnswerText: View {
             }
         }
         return out
+    }
+
+    /// The answer as plain text for the clipboard: Markdown markers gone,
+    /// list bullets and numbers kept so it pastes cleanly anywhere.
+    static func plainText(_ text: String) -> String {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return text.components(separatedBy: "\n").map { raw -> String in
+            var line = raw
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+                line = String(line.drop(while: { $0 == "#" || $0 == " " }))
+            }
+            guard let parsed = try? AttributedString(markdown: line, options: options) else { return line }
+            return String(parsed.characters)
+        }
+        .joined(separator: "\n")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// "12. text" or "3) text" → (12, "text").
@@ -359,32 +391,124 @@ struct AnswerText: View {
         return (number, String(rest.dropFirst(2)))
     }
 
-    private func inline(_ string: String) -> Text {
+    /// Inline Markdown → AppKit runs: bold and italic become font traits.
+    private static func inline(_ string: String, font: NSFont, color: NSColor) -> NSAttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return Text((try? AttributedString(markdown: string, options: options)) ?? AttributedString(string))
+        guard let parsed = try? AttributedString(markdown: string, options: options) else {
+            return NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color])
+        }
+        let out = NSMutableAttributedString()
+        for run in parsed.runs {
+            var runFont = font
+            let intent = run.inlinePresentationIntent ?? []
+            if intent.contains(.stronglyEmphasized) { runFont = NSFontManager.shared.convert(runFont, toHaveTrait: .boldFontMask) }
+            if intent.contains(.emphasized) { runFont = NSFontManager.shared.convert(runFont, toHaveTrait: .italicFontMask) }
+            if intent.contains(.code) { runFont = .monospacedSystemFont(ofSize: font.pointSize * 0.95, weight: .regular) }
+            out.append(NSAttributedString(string: String(parsed[run.range].characters),
+                                          attributes: [.font: runFont, .foregroundColor: color]))
+        }
+        return out
+    }
+
+    func attributed() -> NSAttributedString {
+        let font = NSFont.preferredFont(forTextStyle: large ? .title3 : .body)
+        let color: NSColor = secondary ? .secondaryLabelColor : .labelColor
+        let out = NSMutableAttributedString()
+        var spaceBefore: CGFloat = 0
+        for block in Self.blocks(text) {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 2
+            style.paragraphSpacingBefore = out.length == 0 ? 0 : 4 + spaceBefore
+            spaceBefore = 0
+            let line = NSMutableAttributedString()
+            switch block {
+            case .gap:
+                spaceBefore = 6
+                continue
+            case .paragraph(let string):
+                line.append(Self.inline(string, font: font, color: color))
+            case .item(let marker, let string):
+                let indent = font.pointSize * 1.4
+                style.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+                style.headIndent = indent
+                style.firstLineHeadIndent = 2
+                line.append(NSAttributedString(string: marker + "\t",
+                                               attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+                line.append(Self.inline(string, font: font, color: color))
+            }
+            if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: [.font: font])) }
+            line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
+            out.append(line)
+        }
+        return out
+    }
+
+    func makeNSView(context: Context) -> NSTextView {
+        let view = NSTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        let string = attributed()
+        guard view.textStorage?.isEqual(to: string) != true else { return }
+        // Keep a selection the user is making while the answer still streams.
+        let selection = view.selectedRanges
+        view.textStorage?.setAttributedString(string)
+        let length = string.length
+        view.selectedRanges = selection.compactMap { value -> NSValue? in
+            let range = value.rangeValue
+            guard range.location <= length else { return nil }
+            return NSValue(range: NSRange(location: range.location, length: min(range.length, length - range.location)))
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
+        // An ideal-size query (no width) must not resize the view: it would
+        // keep laying out for that width and clip its lines.
+        guard let width = proposal.width, width.isFinite, width > 0,
+              let container = view.textContainer, let layout = view.layoutManager else {
+            return CGSize(width: proposal.width ?? 680, height: 1)
+        }
+        if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: view.frame.height)) }
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        let height = ceil(layout.usedRect(for: container).height)
+        return CGSize(width: width, height: max(height, 1))
+    }
+}
+
+/// Copies one answer; the icon turns into a check for a moment so the click
+/// is seen without a toast.
+private struct CopyButton: View {
+    let text: String
+    @State private var copied = false
+
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .gap:
-                    Color.clear.frame(height: 6)
-                case .paragraph(let string):
-                    inline(string).fixedSize(horizontal: false, vertical: true)
-                case .item(let marker, let string):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(marker).foregroundStyle(.secondary)
-                        inline(string).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.leading, 2)
-                }
-            }
+        Button {
+            Self.copy(text)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.caption)
+                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .contentShape(Rectangle())
         }
-        .font(font)
-        .foregroundStyle(color)
-        .lineSpacing(2)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .help("Copy this answer")
     }
 }
