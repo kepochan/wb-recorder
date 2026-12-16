@@ -477,24 +477,46 @@ struct AnswerText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
-        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 680
-        // Measured on a copy, never by resizing the view itself: a view
-        // resized here keeps a stale height while the answer streams, spills
-        // out of its slot and swallows the clicks meant for the Copy button.
-        let storage = NSTextStorage(attributedString: attributed())
+        // Measured on a copy at the proposed width (same height as the view's
+        // own layout), never by touching the view: a size query that resized
+        // the view or its container left it laid out for a width it did not
+        // get, clipping lines or covering the Copy button. The view lays its
+        // text out at its real width in `layout()`.
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? AssistantView.columnWidth
+        return CGSize(width: width, height: Self.height(of: attributed(), width: width))
+    }
+
+    private static func height(of string: NSAttributedString, width: CGFloat) -> CGFloat {
+        let storage = NSTextStorage(attributedString: string)
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
-        return CGSize(width: width, height: max(ceil(layout.usedRect(for: container).height), 1))
+        return max(ceil(layout.usedRect(for: container).height), 1)
     }
 }
 
 /// Selectable on the first click even while the meeting app is active.
 final class AnswerTextView: NSTextView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// The text is always laid out at the width actually shown, whatever a
+    /// size query did to the container in between.
+    override func layout() {
+        if let container = textContainer, container.containerSize.width != bounds.width, bounds.width > 0 {
+            container.containerSize = NSSize(width: bounds.width, height: .greatestFiniteMagnitude)
+        }
+        super.layout()
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        if let container = textContainer, container.containerSize.width != size.width, size.width > 0 {
+            container.containerSize = NSSize(width: size.width, height: .greatestFiniteMagnitude)
+        }
+    }
 }
 
 /// Copies one answer; the icon turns into a check for a moment so the click
