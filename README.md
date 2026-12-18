@@ -116,6 +116,15 @@ so, and the recording continues.
   installed and logged in; the app runs `claude -p` without tools, MCP servers,
   settings or saved sessions) or the **Anthropic API** with your own key, kept
   in the Keychain.
+- **Code and Whiteboard access.** The **⋯** menu in the assistant window has
+  two toggles, off at the start of every meeting: **Code** lets Claude read the
+  code folder chosen in Preferences, **Whiteboard** lets it use your Whiteboard
+  workspace through your own MCP setup. A chip under the status line shows what
+  is on. Before Claude uses a tool, the window asks: **Approve** or **Deny**
+  appears above Panic and Analyze, and nothing runs until you answer. **Stop**
+  (the red button that replaces Send while an answer is in flight) cancels the
+  answer. Both toggles need **Claude on this Mac**; with the Anthropic API they
+  stay off.
 - **Assistant note.** Once at least one request was sent to Claude during a
   recording (even one that failed), the end-of-recording window offers **Save
   the assistant's answers as a private note** (on by default). Once the

@@ -170,12 +170,57 @@ struct AssistantView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if !model.access.isEmpty {
+                    HStack(spacing: 6) {
+                        if model.access.codeFolder != nil {
+                            chip("Code · \(model.codeFolderName ?? "folder")", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                        if model.access.whiteboard {
+                            chip("Whiteboard", systemImage: "square.and.pencil")
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
             Spacer(minLength: 0)
+            accessMenu
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
+    }
+
+    private func chip(_ text: String, systemImage: String) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+    }
+
+    /// What Claude may use in this meeting: off at the start of each one.
+    private var accessMenu: some View {
+        Menu {
+            Toggle("Code (\(model.codeFolderName ?? "no folder"))", isOn: Binding(
+                get: { model.access.codeFolder != nil },
+                set: { _ in model.onToggleCode() }))
+                .disabled(!model.canUseCode)
+                .help(model.codeUnavailableReason ?? "Let Claude read this code folder")
+            Toggle("Whiteboard", isOn: Binding(
+                get: { model.access.whiteboard },
+                set: { _ in model.onToggleWhiteboard() }))
+                .disabled(!model.canUseWhiteboard)
+                .help(model.whiteboardUnavailableReason ?? "Let Claude use your Whiteboard workspace")
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(model.accessUnavailableReason ?? "What Claude may use in this meeting")
+        .accessibilityLabel("Access")
     }
 
     // MARK: - Answers
@@ -263,6 +308,7 @@ struct AssistantView: View {
 
     private var dock: some View {
         VStack(spacing: 10) {
+            if let approval = model.pendingApproval { approvalBar(approval) }
             HStack(spacing: 8) {
                 // Panic is the one reached for under pressure. Its colour is
                 // drawn, not tinted: macOS greys a prominent button out
@@ -288,6 +334,28 @@ struct AssistantView: View {
         .readableColumn()
         .padding(12)
         .background(.bar)
+    }
+
+    /// Claude wants to use a tool: shown in the dock, whose buttons take the
+    /// first click (the answers list's do not), filled rather than tinted.
+    private func approvalBar(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text)
+                .font(.callout)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Button { model.onApprove() } label: { Text("Approve") }
+                    .buttonStyle(DockButtonStyle(fill: .accentColor, foreground: .white))
+                Button { model.onDeny() } label: { Text("Deny") }
+                    .buttonStyle(DockButtonStyle(fill: Color.secondary.opacity(0.16), foreground: .primary))
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.14)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.orange.opacity(0.5), lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 
     private var composer: some View {
@@ -331,18 +399,31 @@ struct AssistantView: View {
                     return .handled
                 }
 
-            Button { sendTyped() } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(canSendTyped ? Color.accentColor : Color.secondary)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Circle())
+            if model.canStop {
+                Button { model.onStop() } label: {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(Color.red)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Stop the answer")
+                .accessibilityLabel("Stop the answer")
+            } else {
+                Button { sendTyped() } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(canSendTyped ? Color.accentColor : Color.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSendTyped)
+                .help("Send (Return)")
+                .accessibilityLabel("Send")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSendTyped)
-            .help("Send (Return)")
-            .accessibilityLabel("Send")
         }
     }
 }
