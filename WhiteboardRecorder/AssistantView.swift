@@ -145,6 +145,8 @@ struct AssistantView: View {
 
     // MARK: - Answers
 
+    private static let answersEnd = "answers-end"
+
     private var answers: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -161,17 +163,21 @@ struct AssistantView: View {
                             }
                             .id(answer.id)
                         }
+                        // Room under the last line, so it never sits right on
+                        // the dock; the scroll follows this, not the answer,
+                        // so the room stays visible while an answer streams.
+                        Color.clear.frame(height: 32).id(Self.answersEnd)
                     }
                     .readableColumn()
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
+                    .padding(.top, 14)
                 }
             }
             .defaultScrollAnchor(.bottom)
             // Newest at the bottom, followed as it streams in.
             .onChange(of: model.answers) { _, answers in
-                guard let last = answers.last else { return }
-                proxy.scrollTo(last.id, anchor: .bottom)
+                guard !answers.isEmpty else { return }
+                proxy.scrollTo(Self.answersEnd, anchor: .bottom)
             }
         }
         .frame(maxHeight: .infinity)
