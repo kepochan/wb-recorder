@@ -51,6 +51,16 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
+        // Opened from the menu bar, the app is not active yet: the window came
+        // up without being key, and the form only scrolled after a click in
+        // it. Once the menu has closed, make it key and give its content the
+        // focus so the scroll wheel works straight away.
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.window else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(window.contentView)
+        }
     }
 
     /// Install/Update rewrites the worker and its Python environment: not

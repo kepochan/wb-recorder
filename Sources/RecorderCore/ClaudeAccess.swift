@@ -19,6 +19,23 @@ public struct ClaudeAccess: Equatable, Sendable {
     /// Read, Grep or Glob that reaches outside the code folder (or names no
     /// absolute target: Claude's working folder is empty, so a missing or
     /// relative path finds nothing useful there). Other tools go to approval.
+    /// Allowed without asking the user: turning an access on is the consent.
+    /// Code reads (Read, Grep, Glob) once Code is on — `refusesOutright`
+    /// still keeps them inside the folder — and Whiteboard reads once
+    /// Whiteboard is on. Whiteboard writes still go through Approve/Deny.
+    public func isAllowedWithoutAsking(toolName: String) -> Bool {
+        if Self.codeTools.contains(toolName) { return codeFolder != nil }
+        let prefix = "mcp__whiteboard__"
+        guard whiteboard, toolName.hasPrefix(prefix) else { return false }
+        let tool = String(toolName.dropFirst(prefix.count))
+        return Self.whiteboardReadPrefixes.contains { tool.hasPrefix($0) }
+            || Self.whiteboardReadTools.contains(tool)
+    }
+
+    /// Whiteboard tools that only read (or pick the workspace to read from).
+    static let whiteboardReadPrefixes = ["read_", "list_", "get_", "find_", "kb_", "check_"]
+    static let whiteboardReadTools: Set<String> = ["set_workspace", "capability_map", "capability_diff", "sheet_history"]
+
     public func refusesOutright(toolName: String, input: Data) -> Bool {
         guard Self.codeTools.contains(toolName) else { return false }
         let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]

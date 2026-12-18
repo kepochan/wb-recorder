@@ -254,4 +254,25 @@ struct ClaudeAccessTests {
         #expect(ToolDescription.activity(toolName: "mcp__whiteboard__read_ticket") == "Using Whiteboard…")
         #expect(ToolDescription.activity(toolName: "WebSearch") == "Using WebSearch…")
     }
+
+    @Test func turningAnAccessOnIsTheConsentForReading() {
+        let both = ClaudeAccess(codeFolder: URL(fileURLWithPath: "/x/repo"), whiteboard: true)
+        for tool in ["Read", "Grep", "Glob", "mcp__whiteboard__read_ticket", "mcp__whiteboard__list_tickets",
+                     "mcp__whiteboard__kb_search_and_read", "mcp__whiteboard__get_workspace",
+                     "mcp__whiteboard__find_artifact", "mcp__whiteboard__set_workspace"] {
+            #expect(both.isAllowedWithoutAsking(toolName: tool), "\(tool)")
+        }
+        // Writes and anything else still ask.
+        for tool in ["mcp__whiteboard__update_ticket", "mcp__whiteboard__create_note", "mcp__whiteboard__delete_ticket",
+                     "mcp__whiteboard__bulk_update_tickets", "mcp__other__read_x", "Bash", "Edit"] {
+            #expect(!both.isAllowedWithoutAsking(toolName: tool), "\(tool)")
+        }
+        // Each access only covers its own reads.
+        let codeOnly = ClaudeAccess(codeFolder: URL(fileURLWithPath: "/x/repo"), whiteboard: false)
+        #expect(codeOnly.isAllowedWithoutAsking(toolName: "Read"))
+        #expect(!codeOnly.isAllowedWithoutAsking(toolName: "mcp__whiteboard__read_ticket"))
+        let whiteboardOnly = ClaudeAccess(codeFolder: nil, whiteboard: true)
+        #expect(!whiteboardOnly.isAllowedWithoutAsking(toolName: "Read"))
+        #expect(whiteboardOnly.isAllowedWithoutAsking(toolName: "mcp__whiteboard__read_note"))
+    }
 }

@@ -761,6 +761,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             session.respond(to: request.id, allow: false, message: live.access.outsideFolderMessage)
             return
         }
+        // Turning an access on is the consent for reading: no bar for code
+        // reads or Whiteboard reads. Whiteboard writes still ask.
+        if live.access.isAllowedWithoutAsking(toolName: request.toolName) {
+            session.respond(to: request.id, allow: true)
+            return
+        }
         if answer.approved {
             session.respond(to: request.id, allow: true)
             return

@@ -173,57 +173,34 @@ struct AssistantView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if !model.access.isEmpty {
-                    HStack(spacing: 6) {
-                        if model.access.codeFolder != nil {
-                            chip("Code · \(model.codeFolderName ?? "folder")", systemImage: "chevron.left.forwardslash.chevron.right")
-                        }
-                        if model.access.whiteboard {
-                            chip("Whiteboard", systemImage: "square.and.pencil")
-                        }
-                    }
-                    .padding(.top, 2)
-                }
             }
             .accessibilityElement(children: .combine)
-            Spacer(minLength: 0)
-            accessMenu
+            Spacer(minLength: 8)
+            // What Claude may use in this meeting: off at the start of each one,
+            // one click to turn on. On the status line, so the state is read at
+            // a glance with everything else.
+            HStack(spacing: 6) {
+                AccessPill(title: model.codeFolderName.map { "Code · \($0)" } ?? "Code",
+                           systemImage: "chevron.left.forwardslash.chevron.right",
+                           isOn: model.access.codeFolder != nil,
+                           isEnabled: model.canUseCode,
+                           help: model.codeUnavailableReason
+                               ?? (model.access.codeFolder != nil ? "Claude can read this folder. Click to turn off."
+                                                                  : "Let Claude read this code folder"),
+                           action: model.onToggleCode)
+                AccessPill(title: "Whiteboard",
+                           systemImage: "square.and.pencil",
+                           isOn: model.access.whiteboard,
+                           isEnabled: model.canUseWhiteboard,
+                           help: model.whiteboardUnavailableReason
+                               ?? (model.access.whiteboard ? "Claude can use Whiteboard. Click to turn off."
+                                                           : "Let Claude use your Whiteboard workspace"),
+                           action: model.onToggleWhiteboard)
+            }
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-
-    private func chip(_ text: String, systemImage: String) -> some View {
-        Label(text, systemImage: systemImage)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-    }
-
-    /// What Claude may use in this meeting: off at the start of each one.
-    private var accessMenu: some View {
-        Menu {
-            Toggle("Code (\(model.codeFolderName ?? "no folder"))", isOn: Binding(
-                get: { model.access.codeFolder != nil },
-                set: { _ in model.onToggleCode() }))
-                .disabled(!model.canUseCode)
-                .help(model.codeUnavailableReason ?? "Let Claude read this code folder")
-            Toggle("Whiteboard", isOn: Binding(
-                get: { model.access.whiteboard },
-                set: { _ in model.onToggleWhiteboard() }))
-                .disabled(!model.canUseWhiteboard)
-                .help(model.whiteboardUnavailableReason ?? "Let Claude use your Whiteboard workspace")
-        } label: {
-            Image(systemName: "ellipsis.circle")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(model.accessUnavailableReason ?? "What Claude may use in this meeting")
-        .accessibilityLabel("Access")
     }
 
     // MARK: - Answers
@@ -740,5 +717,51 @@ private struct CopyButton: NSViewRepresentable {
 
     func updateNSView(_ button: Button, context: Context) {
         button.text = text
+    }
+}
+
+/// An access the user turns on for this meeting. Off: an outline, quiet.
+/// On: filled in blue, drawn rather than tinted so it keeps its colour while
+/// the window is not key (it rarely is, beside a video call).
+private struct AccessPill: View {
+    let title: String
+    let systemImage: String
+    let isOn: Bool
+    let isEnabled: Bool
+    let help: String
+    let action: () -> Void
+
+    private static let onColor = Color(nsColor: .systemBlue)
+
+    var body: some View {
+        // Not `.disabled`: macOS shows no tooltip on a disabled control, and
+        // an unavailable pill must say why (e.g. no code folder chosen).
+        Button { if isEnabled { action() } } label: {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .font(.caption.weight(isOn ? .semibold : .regular))
+            .foregroundStyle(isOn ? Self.onColor : Color.secondary)
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            // A fixed height and a radius under half of it: a full capsule
+            // stroke left stray vertical marks at both ends.
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(isOn ? Self.onColor.opacity(0.16) : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(isOn ? Self.onColor.opacity(0.55) : Color.secondary.opacity(0.35), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
+        .help(help)
+        .animation(.easeOut(duration: 0.15), value: isOn)
+        .accessibilityLabel(title)
+        .accessibilityValue(isEnabled ? (isOn ? "On" : "Off") : "Unavailable")
+        .accessibilityHint(help)
     }
 }
