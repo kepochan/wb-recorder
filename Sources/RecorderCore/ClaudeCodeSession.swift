@@ -214,14 +214,15 @@ public final class ClaudeCodeSession: LLMClient {
 
     /// Answers a `can_use_tool` request. An unknown or already answered id
     /// (e.g. denied by `interrupt()`, or its turn ended) sends nothing.
-    public func respond(to id: String, allow: Bool) {
+    /// `message`: what Claude is told on a deny (default: the user declined).
+    public func respond(to id: String, allow: Bool, message: String? = nil) {
         let found: (Int32, Data)? = lock.withLock {
             guard process != nil, !dead, !stopped,
                   let input = pendingRequests.removeValue(forKey: id) else { return nil }
             return (stdinFD, input)
         }
         guard let (fd, input) = found else { return }
-        _ = writeLine(Self.decision(id: id, allow: allow, input: input), to: fd)
+        _ = writeLine(Self.decision(id: id, allow: allow, input: input, message: message), to: fd)
     }
 
     /// Stops the turn in flight (the user's Stop): any pending tool request
@@ -402,10 +403,10 @@ public final class ClaudeCodeSession: LLMClient {
         return "wbr-\(controlCount)"
     }
 
-    static func decision(id: String, allow: Bool, input: Data) -> [String: Any] {
+    static func decision(id: String, allow: Bool, input: Data, message: String? = nil) -> [String: Any] {
         let behavior: [String: Any] = allow
             ? ["behavior": "allow", "updatedInput": (try? JSONSerialization.jsonObject(with: input)) ?? [String: Any]()]
-            : ["behavior": "deny", "message": denyMessage]
+            : ["behavior": "deny", "message": message ?? denyMessage]
         return ["type": "control_response",
                 "response": ["subtype": "success", "request_id": id, "response": behavior]]
     }

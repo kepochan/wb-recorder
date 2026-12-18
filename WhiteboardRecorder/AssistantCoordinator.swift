@@ -753,8 +753,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         // Outside the code folder, or during a Panic: denied without asking,
         // and the answer's approval is not spent on it.
-        if answer.isPanic || live.access.refusesOutright(toolName: request.toolName, input: request.input) {
-            session.respond(to: request.id, allow: false)
+        if answer.isPanic {
+            session.respond(to: request.id, allow: false, message: "Panic uses no tools: answer without them.")
+            return
+        }
+        if live.access.refusesOutright(toolName: request.toolName, input: request.input) {
+            session.respond(to: request.id, allow: false, message: live.access.outsideFolderMessage)
             return
         }
         if answer.approved {

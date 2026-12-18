@@ -216,6 +216,20 @@ struct ClaudeCodeSessionControlTests {
         #expect(decision["updatedInput"] == nil)
     }
 
+    @Test func aDenyCanSayWhy() async throws {
+        let session = try session()
+        session.onToolRequest = { request in
+            DispatchQueue.global().async { session.respond(to: request.id, allow: false, message: "Outside the code folder.") }
+        }
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        #expect(try await base.collect(session.send("tool")).joined() == "done")
+        let response = try #require(try controlResponses().first)
+        let decision = try #require(response["response"] as? [String: Any])
+        #expect(decision["behavior"] as? String == "deny")
+        #expect(decision["message"] as? String == "Outside the code folder.")
+    }
+
     @Test func anInterruptedTurnEndsAsStopped() async throws {
         let session = try session()
         try await session.start(system: "sys")

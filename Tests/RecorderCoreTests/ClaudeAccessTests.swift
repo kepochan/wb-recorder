@@ -232,6 +232,12 @@ struct ClaudeAccessTests {
         #expect(access.refusesOutright(toolName: "Grep", input: json(["pattern": "x", "path": outside])))
         #expect(access.refusesOutright(toolName: "Grep", input: json(["pattern": "x", "path": repo, "glob": "../outside/*"])))
         #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": "*.pem"])))
+        // No path, absolute pattern: judged by the pattern.
+        #expect(!access.refusesOutright(toolName: "Glob", input: json(["pattern": repo + "/**/*.swift"])))
+        #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": outside + "/*.pem"])))
+        #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": repo + "/escape/*.pem"])))
+        #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": repo + "/../outside/*"])))
+        #expect(access.outsideFolderMessage.contains("path=" + base.appendingPathComponent("repo").standardizedFileURL.path))
         #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": "../outside/*", "path": repo])))
         #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": outside + "/*", "path": repo])))
         #expect(access.refusesOutright(toolName: "Read", input: Data("not json".utf8)))

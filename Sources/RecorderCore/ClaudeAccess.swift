@@ -22,7 +22,11 @@ public struct ClaudeAccess: Equatable, Sendable {
     public func refusesOutright(toolName: String, input: Data) -> Bool {
         guard Self.codeTools.contains(toolName) else { return false }
         let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
-        let target = object[toolName == "Read" ? "file_path" : "path"] as? String
+        var target = object[toolName == "Read" ? "file_path" : "path"] as? String
+        // A Glob with no path but an absolute pattern searches from the pattern.
+        if target == nil, toolName == "Glob", let pattern = object["pattern"] as? String, pattern.hasPrefix("/") {
+            target = pattern
+        }
         guard let target, isInsideCodeFolder(target) else { return true }
         // A glob filter could climb out of the folder or name another one.
         for key in ["pattern", "glob"] where !(toolName == "Grep" && key == "pattern") {
@@ -31,6 +35,14 @@ public struct ClaudeAccess: Equatable, Sendable {
             if filter.hasPrefix("/") || filter.hasPrefix("~"), !isInsideCodeFolder(filter) { return true }
         }
         return false
+    }
+
+    /// What Claude is told when `refusesOutright` denies a code tool.
+    public var outsideFolderMessage: String {
+        guard let folder = codeFolder?.standardizedFileURL.path else {
+            return "No code folder is shared in this meeting."
+        }
+        return "Outside the code folder. Use absolute paths under \(folder), and pass path=\(folder) to Grep and Glob."
     }
 
     /// True when `path` (absolute) is the code folder or lies inside it,
