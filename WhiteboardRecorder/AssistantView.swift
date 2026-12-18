@@ -344,11 +344,31 @@ private extension View {
 /// Drawn by an AppKit text view rather than SwiftUI `Text`: SwiftUI's text
 /// selection does not work in this scrolling list on macOS, and never spans
 /// several paragraphs. Here any part of an answer can be selected and copied.
-struct AnswerText: NSViewRepresentable {
+struct AnswerText: View {
+    let text: String
+    let large: Bool
+    let secondary: Bool
+    /// The height the text view reported after laying out at its real width.
+    @State private var measured: CGFloat?
+
+    static func plainText(_ text: String) -> String { AnswerTextBody.plainText(text) }
+
+    var body: some View {
+        AnswerTextBody(text: text, large: large, secondary: secondary) { height in
+            if measured != height { measured = height }
+        }
+        // The view's own report wins over any estimate: whatever width it
+        // ends up with, the frame follows what it actually draws.
+        .frame(height: measured)
+    }
+}
+
+struct AnswerTextBody: NSViewRepresentable {
     let text: String
     /// The latest answer, read mid-sentence: one size up.
     let large: Bool
     let secondary: Bool
+    var onHeight: (CGFloat) -> Void = { _ in }
 
     enum Block: Equatable { case paragraph(String), item(marker: String, String), gap }
 
@@ -450,6 +470,7 @@ struct AnswerText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSTextView {
         let view = AnswerTextView()
+        view.onHeight = onHeight
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
@@ -463,11 +484,13 @@ struct AnswerText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSTextView, context: Context) {
+        (view as? AnswerTextView)?.onHeight = onHeight
         let string = attributed()
         guard view.textStorage?.isEqual(to: string) != true else { return }
         // Keep a selection the user is making while the answer still streams.
         let selection = view.selectedRanges
         view.textStorage?.setAttributedString(string)
+        view.needsLayout = true
         let length = string.length
         view.selectedRanges = selection.compactMap { value -> NSValue? in
             let range = value.rangeValue
@@ -477,13 +500,12 @@ struct AnswerText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: NSTextView, context: Context) -> CGSize? {
-        // Measured on a copy at the proposed width (same height as the view's
-        // own layout), never by touching the view: a size query that resized
-        // the view or its container left it laid out for a width it did not
-        // get, clipping lines or covering the Copy button. The view lays its
-        // text out at its real width in `layout()`.
+        // A first estimate from a copy at the proposed width; once laid out,
+        // the view reports its real height and `AnswerText` pins the frame to it.
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? AssistantView.columnWidth
-        return CGSize(width: width, height: Self.height(of: attributed(), width: width))
+        let height = proposal.height.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            ?? Self.height(of: attributed(), width: width)
+        return CGSize(width: width, height: height)
     }
 
     private static func height(of string: NSAttributedString, width: CGFloat) -> CGFloat {
@@ -500,7 +522,22 @@ struct AnswerText: NSViewRepresentable {
 
 /// Selectable on the first click even while the meeting app is active.
 final class AnswerTextView: NSTextView {
+    var onHeight: (CGFloat) -> Void = { _ in }
+    private var reportedHeight: CGFloat = -1
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// The height the text takes at the width it is shown at, told to
+    /// SwiftUI whenever it changes (new text, new width).
+    private func reportHeight() {
+        guard bounds.width > 0, let container = textContainer, let layout = layoutManager else { return }
+        layout.ensureLayout(for: container)
+        let height = max(ceil(layout.usedRect(for: container).height), 1)
+        guard height != reportedHeight else { return }
+        reportedHeight = height
+        let report = onHeight
+        DispatchQueue.main.async { report(height) }
+    }
 
     /// The text is always laid out at the width actually shown, whatever a
     /// size query did to the container in between.
@@ -509,6 +546,7 @@ final class AnswerTextView: NSTextView {
             container.containerSize = NSSize(width: bounds.width, height: .greatestFiniteMagnitude)
         }
         super.layout()
+        reportHeight()
     }
 
     override func setFrameSize(_ size: NSSize) {
@@ -516,6 +554,7 @@ final class AnswerTextView: NSTextView {
         if let container = textContainer, container.containerSize.width != size.width, size.width > 0 {
             container.containerSize = NSSize(width: size.width, height: .greatestFiniteMagnitude)
         }
+        reportHeight()
     }
 }
 
