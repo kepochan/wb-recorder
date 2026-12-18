@@ -22,11 +22,17 @@ for f in pyproject.toml uv.lock voxtral_worker.py memory_fixes.py; do
     if [ ! -f "$SRC/$f" ]; then echo "error: $SRC/$f is missing" >&2; exit 1; fi
     cp -f "$SRC/$f" "$DEST/$f"
 done
-cp -f "$UV" "$DEST/uv"
-chmod 755 "$DEST/uv"
+# Copied and signed only when missing or older than the installed uv. Doing it
+# on every build rewrote the bytes after the app was sealed: an incremental
+# build that skips the app's own CodeSign then left a broken signature
+# ("a sealed resource is missing or invalid").
+if [ ! -f "$DEST/uv" ] || [ "$UV" -nt "$DEST/uv" ]; then
+    cp -f "$UV" "$DEST/uv"
+    chmod 755 "$DEST/uv"
 
-# Xcode signs the app bundle itself but does not re-sign nested executables in
-# Resources, and an unsigned/foreign-signed one breaks notarization.
-if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
-    codesign --force --options runtime --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$DEST/uv"
+    # Xcode signs the app bundle itself but does not re-sign nested executables in
+    # Resources, and an unsigned/foreign-signed one breaks notarization.
+    if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+        codesign --force --options runtime --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$DEST/uv"
+    fi
 fi
