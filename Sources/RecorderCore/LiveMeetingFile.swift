@@ -8,6 +8,23 @@ public final class LiveMeetingFile: @unchecked Sendable {
             .appendingPathComponent("WhiteboardRecorder/Live/meeting.md")
     }
 
+    /// Creates `folder` as owner-only (0700) and out of backups; fine if it exists.
+    static func preparePrivateFolder(_ folder: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        // createDirectory leaves an existing folder as it is.
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        // The transcript has no place in Time Machine or other backups.
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var folderURL = folder
+        try folderURL.setResourceValues(excluded)
+    }
+
+    /// The app's Live folder, home of the meeting file, the MCP config and the empty cwd.
+    static var liveFolder: URL { defaultURL.deletingLastPathComponent() }
+
     private let url: URL
     private let lock = NSLock()
     private var lastWritten: String?
@@ -37,15 +54,7 @@ public final class LiveMeetingFile: @unchecked Sendable {
         guard content != lastWritten else { return }
         let folder = url.deletingLastPathComponent()
         let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true,
-                               attributes: [.posixPermissions: 0o700])
-        // createDirectory leaves an existing folder as it is.
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        // The transcript has no place in Time Machine or other backups.
-        var excluded = URLResourceValues()
-        excluded.isExcludedFromBackup = true
-        var folderURL = folder
-        try folderURL.setResourceValues(excluded)
+        try Self.preparePrivateFolder(folder)
         let temp = folder.appendingPathComponent(".meeting-\(UUID().uuidString).tmp")
         do {
             try Data(content.utf8).write(to: temp)

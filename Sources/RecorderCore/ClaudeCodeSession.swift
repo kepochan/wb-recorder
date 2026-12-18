@@ -14,6 +14,8 @@ import Foundation
 public final class ClaudeCodeSession: LLMClient {
     private let explicitExecutable: URL?
     private let searchDirectories: [URL]
+    private let access: ClaudeAccess
+    private let mcpConfig: URL?
 
     private let lock = NSLock()
     private var process: Process?
@@ -26,17 +28,19 @@ public final class ClaudeCodeSession: LLMClient {
     private var generation = 0
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
 
-    public convenience init(executable: URL? = nil) {
+    public convenience init(executable: URL? = nil, access: ClaudeAccess = .none, mcpConfig: URL? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        self.init(executable: executable, searchDirectories: [
+        self.init(executable: executable, access: access, mcpConfig: mcpConfig, searchDirectories: [
             home.appendingPathComponent(".local/bin"),
             URL(fileURLWithPath: "/opt/homebrew/bin"),
             URL(fileURLWithPath: "/usr/local/bin"),
         ])
     }
 
-    init(executable: URL?, searchDirectories: [URL]) {
+    init(executable: URL?, access: ClaudeAccess = .none, mcpConfig: URL? = nil, searchDirectories: [URL]) {
         self.explicitExecutable = executable
+        self.access = access
+        self.mcpConfig = mcpConfig
         self.searchDirectories = searchDirectories
     }
 
@@ -53,10 +57,7 @@ public final class ClaudeCodeSession: LLMClient {
     /// `--no-session-persistence`: a meeting's transcript must not be saved
     /// under ~/.claude/projects nor offered by `claude --resume`.
     static func arguments(system: String) -> [String] {
-        ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
-         "--verbose", "--include-partial-messages", "--tools", "",
-         "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-         "--system-prompt", system]
+        ClaudeLaunch.arguments(system: system, access: .none, mcpConfig: nil)
     }
 
     public func start(system: String) async throws {
@@ -68,7 +69,15 @@ public final class ClaudeCodeSession: LLMClient {
 
         let child = Process()
         child.executableURL = executable
-        child.arguments = Self.arguments(system: system)
+        child.arguments = ClaudeLaunch.arguments(system: system, access: access, mcpConfig: mcpConfig)
+        if access.isEmpty {
+            child.currentDirectoryURL = URL(fileURLWithPath: "/")
+        } else {
+            // An empty folder, never the repo: Read/Grep/Glob see only what is granted.
+            let cwd = ClaudeLaunch.emptyWorkingDirectory
+            do { try LiveMeetingFile.preparePrivateFolder(cwd) } catch { throw LLMError.notInstalled }
+            child.currentDirectoryURL = cwd
+        }
         let stdin = Pipe(), stdout = Pipe()
         child.standardInput = stdin
         child.standardOutput = stdout
