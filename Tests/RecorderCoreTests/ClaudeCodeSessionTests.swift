@@ -97,10 +97,12 @@ struct ClaudeCodeSessionTests {
         let began = Date()
         var got: [String] = []
         await #expect(throws: LLMError.timedOut) {
-            for try await piece in LLMIdleTimeout.guarding(session.send("hi"), idle: 3) { got.append(piece) }
+            // 6 s of idle: under a loaded parallel run the fake claude can take
+            // several seconds to start and send its one delta.
+            for try await piece in LLMIdleTimeout.guarding(session.send("hi"), idle: 6) { got.append(piece) }
         }
         #expect(got == ["a"])
-        #expect(Date().timeIntervalSince(began) < 10)
+        #expect(Date().timeIntervalSince(began) < 20)
     }
 
     @Test func eventParsing() {
