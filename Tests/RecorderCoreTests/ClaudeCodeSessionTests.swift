@@ -130,3 +130,187 @@ extension ClaudeCodeSessionTests {
         #expect(path.hasPrefix("/opt/fake-claude-bin:"))
     }
 }
+
+/// The stdio control protocol (`--permission-prompt-tool stdio`), against the
+/// fake claude's `control` mode, which logs every stdin line to a file.
+struct ClaudeCodeSessionControlTests {
+    let base = ClaudeCodeSessionTests()
+    let log = FileManager.default.temporaryDirectory.appendingPathComponent("control-\(UUID().uuidString).log")
+
+    func session(access: ClaudeAccess = .none) throws -> ClaudeCodeSession {
+        ClaudeCodeSession(executable: try base.fakeClaude("control '\(log.path)'"), access: access)
+    }
+
+    /// The JSON objects the fake received, in order.
+    func received() throws -> [[String: Any]] {
+        let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        return try text.split(separator: "\n").map {
+            try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }
+    }
+
+    func controlResponses() throws -> [[String: Any]] {
+        try received().filter { $0["type"] as? String == "control_response" }
+            .compactMap { $0["response"] as? [String: Any] }
+    }
+
+    func controlRequests() throws -> [[String: Any]] {
+        try received().filter { $0["type"] as? String == "control_request" }
+            .compactMap { $0["request"] as? [String: Any] }
+    }
+
+    func waitFor(_ condition: () throws -> Bool) async throws {
+        for _ in 0..<100 where !(try condition()) { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    @Test func aToolRequestReachesTheHostAndAllowGoesBack() async throws {
+        let session = try session()
+        let requests = Box<ToolRequest>(), uses = Box<String>()
+        session.onToolUse = { uses.append($0) }
+        session.onToolRequest = { request in
+            requests.append(request)
+            DispatchQueue.global().async { session.respond(to: request.id, allow: true) }
+        }
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        let text = try await base.collect(session.send("tool")).joined()
+        #expect(text == "done")
+        #expect(uses.values == ["Read"])
+        let request = try #require(requests.values.first)
+        #expect(requests.values.count == 1)
+        #expect(request.id == "req-1")
+        #expect(request.toolName == "Read")
+        let input = try JSONSerialization.jsonObject(with: request.input) as? [String: String]
+        #expect(input == ["file_path": "/tmp/x.swift"])
+
+        let response = try #require(try controlResponses().first)
+        #expect(response["subtype"] as? String == "success")
+        #expect(response["request_id"] as? String == "req-1")
+        let decision = try #require(response["response"] as? [String: Any])
+        #expect(decision["behavior"] as? String == "allow")
+        #expect(decision["updatedInput"] as? [String: String] == ["file_path": "/tmp/x.swift"])
+        // Answering twice (or an unknown id) sends nothing.
+        session.respond(to: "req-1", allow: false)
+        session.respond(to: "nope", allow: true)
+        #expect(try await base.collect(session.send("again")) == ["ok"])
+        #expect(try controlResponses().count == 1)
+    }
+
+    @Test func denyGoesBackWithAMessage() async throws {
+        let session = try session()
+        session.onToolRequest = { request in
+            DispatchQueue.global().async { session.respond(to: request.id, allow: false) }
+        }
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        #expect(try await base.collect(session.send("tool")).joined() == "done")
+        let response = try #require(try controlResponses().first)
+        #expect(response["request_id"] as? String == "req-1")
+        let decision = try #require(response["response"] as? [String: Any])
+        #expect(decision["behavior"] as? String == "deny")
+        #expect(!((decision["message"] as? String) ?? "").isEmpty)
+        #expect(decision["updatedInput"] == nil)
+    }
+
+    @Test func anInterruptedTurnEndsAsStopped() async throws {
+        let session = try session()
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        var got: [String] = []
+        await #expect(throws: LLMError.interrupted) {
+            for try await piece in session.send("hold") {
+                got.append(piece)
+                session.interrupt()
+            }
+        }
+        #expect(got == ["a"])
+        let interrupt = try #require(try received().last)
+        #expect(interrupt["type"] as? String == "control_request")
+        #expect((interrupt["request_id"] as? String)?.hasPrefix("wbr-") == true)
+        #expect((interrupt["request"] as? [String: Any])?["subtype"] as? String == "interrupt")
+        // The session stays usable.
+        #expect(try await base.collect(session.send("next")) == ["ok"])
+        // No turn in flight: nothing is sent.
+        session.interrupt()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(try controlRequests().count == 1)
+    }
+
+    @Test func stopWhileWaitingForApprovalDeniesAndEnds() async throws {
+        let session = try session()
+        let asked = Box<ToolRequest>()
+        session.onToolRequest = { asked.append($0) }
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        let stream = session.send("toolhold")
+        try await waitFor { !asked.values.isEmpty }
+        session.interrupt()
+        await #expect(throws: LLMError.interrupted) { try await base.collect(stream) }
+        let lines = try received().filter { $0["type"] as? String != "user" }
+        #expect(lines.count == 2)
+        let deny = try #require(lines.first?["response"] as? [String: Any])
+        #expect(deny["request_id"] as? String == "req-1")
+        #expect((deny["response"] as? [String: Any])?["behavior"] as? String == "deny")
+        #expect((lines.last?["request"] as? [String: Any])?["subtype"] as? String == "interrupt")
+        // The request is answered: a late Deny/Allow from the app sends nothing.
+        session.respond(to: "req-1", allow: true)
+        #expect(try await base.collect(session.send("next")) == ["ok"])
+        #expect(try controlResponses().count == 1)
+    }
+
+    @Test func aPendingApprovalKeepsTheTurnAlive() async throws {
+        let session = try session()
+        session.onToolRequest = { request in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { session.respond(to: request.id, allow: true) }
+        }
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        // Warm up first: under a loaded suite the child can take over 1 s to start.
+        #expect(try await base.collect(session.send("hi")) == ["ok"])
+        let pieces = try await base.collect(LLMIdleTimeout.guarding(session.send("tool"), idle: 1))
+        #expect(pieces.filter { !$0.isEmpty } == ["done"])
+        #expect(pieces.contains(""))
+    }
+
+    @Test func initializeIsSentFirstWhenAnAccessIsOn() async throws {
+        let session = try session(access: ClaudeAccess(whiteboard: true))
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        #expect(try await base.collect(session.send("hi")) == ["ok"])
+        let lines = try received()
+        let first = try #require(lines.first)
+        #expect(first["type"] as? String == "control_request")
+        #expect((first["request_id"] as? String)?.hasPrefix("wbr-") == true)
+        let request = try #require(first["request"] as? [String: Any])
+        #expect(request["subtype"] as? String == "initialize")
+        #expect(request.keys.contains("hooks") && request["hooks"] is NSNull)
+        #expect(lines.count == 2)
+        #expect(lines.last?["type"] as? String == "user")
+    }
+
+    @Test func noControlMessagesWithoutAccess() async throws {
+        let session = try session()
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        #expect(try await base.collect(session.send("hi")) == ["ok"])
+        let lines = try received()
+        #expect(lines.count == 1)
+        #expect(lines.first?["type"] as? String == "user")
+    }
+
+    @Test func toolEventParsing() {
+        let start = Data(#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Grep"}}}"#.utf8)
+        #expect(ClaudeCodeSession.event(from: start) == .toolUse("Grep"))
+        let text = Data(#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#.utf8)
+        #expect(ClaudeCodeSession.event(from: text) == nil)
+        let ack = Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"wbr-1"}}"#.utf8)
+        #expect(ClaudeCodeSession.event(from: ack) == nil)
+    }
+}
+
+private final class Box<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Value] = []
+    func append(_ value: Value) { lock.withLock { items.append(value) } }
+    var values: [Value] { lock.withLock { items } }
+}

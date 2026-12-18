@@ -12,6 +12,8 @@ struct LLMErrorTests {
         #expect(!LLMError.http(529).endsAssistant)
         #expect(!LLMError.badResponse.endsAssistant)
         #expect(!LLMError.timedOut.endsAssistant)
+        // The user pressed Stop: the session goes on.
+        #expect(!LLMError.interrupted.endsAssistant)
     }
 
     @Test func anyOtherErrorCostsOnlyTheAnswer() {

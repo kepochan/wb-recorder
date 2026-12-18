@@ -1,11 +1,32 @@
 import Foundation
 
+/// Claude asking the host before using a tool (`can_use_tool`).
+public struct ToolRequest: Equatable, Sendable {
+    public let id: String
+    public let toolName: String
+    /// The tool's input, as a JSON object.
+    public let input: Data
+
+    public init(id: String, toolName: String, input: Data) {
+        self.id = id
+        self.toolName = toolName
+        self.input = input
+    }
+}
+
 /// A `claude -p` process kept open for the whole meeting (stream-json in and
 /// out), so each request costs ~2.5 s instead of a cold start.
 ///
 /// Threads: one reader thread parses stdout; streams yield and finish on it.
 /// A request whose consumer cancelled still runs to its `result` line, and
 /// `send` is rejected until then.
+///
+/// Control protocol (`--permission-prompt-tool stdio`, only when an access
+/// is on): `start` sends `initialize`; each `can_use_tool` request goes to
+/// `onToolRequest` and waits for `respond(to:allow:)`; `interrupt()` stops
+/// the turn, which then ends with `LLMError.interrupted`. Every line to the
+/// child goes through `writeLock`, so a control line never splits a user
+/// message.
 ///
 /// File descriptors: Foundation's `Process` spawns with
 /// POSIX_SPAWN_CLOEXEC_DEFAULT on Darwin, so the child only gets the three
@@ -27,6 +48,38 @@ public final class ClaudeCodeSession: LLMClient {
     /// Counts turns; a termination handler only clears the turn it belongs to.
     private var generation = 0
     private var continuation: AsyncThrowingStream<String, Error>.Continuation?
+    /// Serializes writes to `stdinFD`. Separate from `lock`, which the reader
+    /// thread needs: a write blocked on a full pipe must not stop the reader
+    /// from draining the child's stdout.
+    private let writeLock = NSLock()
+    /// Numbers the host's own control requests (`wbr-<n>`).
+    private var controlCount = 0
+    /// `can_use_tool` requests not answered yet: id → tool input (JSON).
+    private var pendingRequests: [String: Data] = [:]
+    /// The turn `interrupt()` stopped; its error result means `.interrupted`.
+    private var interruptedTurn = 0
+    /// The turn whose keep-alive loop is running (0: none).
+    private var keepAliveTurn = 0
+    private var toolRequestHandler: ((ToolRequest) -> Void)?
+    private var toolUseHandler: ((String) -> Void)?
+
+    /// Called on the reader thread for each `can_use_tool` request; answer it
+    /// with `respond(to:allow:)`. While one is pending the turn's stream
+    /// yields `""` every 0.5 s, so an idle timeout does not fire. Without a
+    /// handler, requests are denied.
+    public var onToolRequest: ((ToolRequest) -> Void)? {
+        get { lock.withLock { toolRequestHandler } }
+        set { lock.withLock { toolRequestHandler = newValue } }
+    }
+
+    /// Called on the reader thread with the tool's name when Claude starts a
+    /// tool use.
+    public var onToolUse: ((String) -> Void)? {
+        get { lock.withLock { toolUseHandler } }
+        set { lock.withLock { toolUseHandler = newValue } }
+    }
+
+    static let denyMessage = "The user declined this tool use."
 
     public convenience init(executable: URL? = nil, access: ClaudeAccess = .none, mcpConfig: URL? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -116,6 +169,14 @@ public final class ClaudeCodeSession: LLMClient {
         }
         thread.name = "ClaudeCodeSession.reader"
         thread.start()
+
+        // Without an access there is no permission prompt: no control
+        // messages at all.
+        if !access.isEmpty {
+            let (fd, id) = lock.withLock { (stdinFD, nextControlID()) }
+            _ = writeLine(["type": "control_request", "request_id": id,
+                           "request": ["subtype": "initialize", "hooks": NSNull()]], to: fd)
+        }
     }
 
     public func send(_ text: String) -> AsyncThrowingStream<String, Error> {
@@ -139,13 +200,44 @@ public final class ClaudeCodeSession: LLMClient {
             }
 
             let payload: [String: Any] = ["type": "user", "message": ["role": "user", "content": text]]
-            guard var line = try? JSONSerialization.data(withJSONObject: payload) else {
+            guard let line = Self.line(payload) else {
                 finishTurn(throwing: LLMError.badResponse); return
             }
-            line.append(0x0A)
-            if !Self.writeAll(line, to: state.0) { finishTurn(throwing: LLMError.processDied) }
+            if !writeLock.withLock({ Self.writeAll(line, to: state.0) }) { finishTurn(throwing: LLMError.processDied) }
 
         }
+    }
+
+    /// Answers a `can_use_tool` request. An unknown or already answered id
+    /// (e.g. denied by `interrupt()`, or its turn ended) sends nothing.
+    public func respond(to id: String, allow: Bool) {
+        let found: (Int32, Data)? = lock.withLock {
+            guard process != nil, !dead, !stopped,
+                  let input = pendingRequests.removeValue(forKey: id) else { return nil }
+            return (stdinFD, input)
+        }
+        guard let (fd, input) = found else { return }
+        _ = writeLine(Self.decision(id: id, allow: allow, input: input), to: fd)
+    }
+
+    /// Stops the turn in flight (the user's Stop): any pending tool request
+    /// is denied first, then Claude is asked to interrupt. The turn's stream
+    /// ends with `LLMError.interrupted` once Claude's result arrives; the
+    /// session stays usable. No turn in flight: nothing happens.
+    public func interrupt() {
+        let plan: (fd: Int32, pending: [(String, Data)], id: String)? = lock.withLock {
+            guard inFlight, process != nil, !dead, !stopped, interruptedTurn != generation else { return nil }
+            interruptedTurn = generation
+            let pending = pendingRequests.map { ($0.key, $0.value) }
+            pendingRequests.removeAll()
+            return (stdinFD, pending, nextControlID())
+        }
+        guard let plan else { return }
+        for (id, input) in plan.pending {
+            _ = writeLine(Self.decision(id: id, allow: false, input: input), to: plan.fd)
+        }
+        _ = writeLine(["type": "control_request", "request_id": plan.id,
+                       "request": ["subtype": "interrupt"]], to: plan.fd)
     }
 
     var isChildRunning: Bool { lock.withLock { process?.isRunning ?? false } }
@@ -181,8 +273,14 @@ public final class ClaudeCodeSession: LLMClient {
               let type = object["type"] as? String else { return nil }
         switch type {
         case "stream_event":
-            guard let event = object["event"] as? [String: Any],
-                  event["type"] as? String == "content_block_delta",
+            guard let event = object["event"] as? [String: Any] else { return nil }
+            if event["type"] as? String == "content_block_start" {
+                guard let block = event["content_block"] as? [String: Any],
+                      block["type"] as? String == "tool_use",
+                      let name = block["name"] as? String else { return nil }
+                return .toolUse(name)
+            }
+            guard event["type"] as? String == "content_block_delta",
                   let delta = event["delta"] as? [String: Any],
                   delta["type"] as? String == "text_delta",
                   let text = delta["text"] as? String else { return nil }
@@ -190,9 +288,24 @@ public final class ClaudeCodeSession: LLMClient {
         case "result":
             if object["is_error"] as? Bool == true {
                 let message = object["result"] as? String ?? ""
+                if object["subtype"] as? String == "error_during_execution" {
+                    return .executionError(classify(message))
+                }
                 return .result(error: classify(message))
             }
             return .result(error: nil)
+        case "control_request":
+            // Claude's own requests; its control_responses (to the host's
+            // initialize/interrupt) are ignored with the rest.
+            guard let id = object["request_id"] as? String,
+                  let request = object["request"] as? [String: Any],
+                  request["subtype"] as? String == "can_use_tool",
+                  let name = request["tool_name"] as? String else { return nil }
+            let raw = request["input"] ?? [String: Any]()
+            let input = JSONSerialization.isValidJSONObject(raw)
+                ? (try? JSONSerialization.data(withJSONObject: raw)) ?? Data("{}".utf8)
+                : Data("{}".utf8)
+            return .toolRequest(ToolRequest(id: id, toolName: name, input: input))
         default:
             return nil
         }
@@ -212,14 +325,50 @@ public final class ClaudeCodeSession: LLMClient {
             current?.yield(text)
         case let .result(error):
             finishTurn(throwing: error)
+        case let .executionError(error):
+            // Only the turn `interrupt()` stopped ends as `.interrupted`.
+            let interrupted = lock.withLock { inFlight && interruptedTurn == generation }
+            finishTurn(throwing: interrupted ? LLMError.interrupted : error)
+        case let .toolUse(name):
+            let handler = lock.withLock { toolUseHandler }
+            handler?(name)
+        case let .toolRequest(request):
+            let (handler, keepAlive): (((ToolRequest) -> Void)?, Int?) = lock.withLock {
+                pendingRequests[request.id] = request.input
+                guard inFlight, keepAliveTurn != generation else { return (toolRequestHandler, nil) }
+                keepAliveTurn = generation
+                return (toolRequestHandler, generation)
+            }
+            if let keepAlive { keepTurnAlive(keepAlive) }
+            if let handler { handler(request) } else { respond(to: request.id, allow: false) }
         case nil:
             break
+        }
+    }
+
+    /// While a tool request of `turn` waits for the user, yields `""` every
+    /// 0.5 s so `LLMIdleTimeout` does not end the turn. Stops as soon as no
+    /// request is pending or the turn is over.
+    private func keepTurnAlive(_ turn: Int) {
+        let target: AsyncThrowingStream<String, Error>.Continuation?? = lock.withLock {
+            guard generation == turn, inFlight, !pendingRequests.isEmpty else {
+                if keepAliveTurn == turn { keepAliveTurn = 0 }
+                return nil
+            }
+            return .some(continuation)
+        }
+        guard let target else { return }
+        target?.yield("")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.keepTurnAlive(turn)
         }
     }
 
     private func finishTurn(throwing error: Error?) {
         let current: AsyncThrowingStream<String, Error>.Continuation? = lock.withLock {
             inFlight = false
+            // A request left unanswered dies with its turn.
+            pendingRequests.removeAll()
             defer { continuation = nil }
             return continuation
         }
@@ -230,6 +379,32 @@ public final class ClaudeCodeSession: LLMClient {
         let wasStopped: Bool = lock.withLock { dead = true; return stopped }
         let pending: Bool = lock.withLock { inFlight }
         if pending { finishTurn(throwing: wasStopped ? nil : LLMError.processDied) }
+    }
+
+    /// Callers hold `lock`.
+    private func nextControlID() -> String {
+        controlCount += 1
+        return "wbr-\(controlCount)"
+    }
+
+    static func decision(id: String, allow: Bool, input: Data) -> [String: Any] {
+        let behavior: [String: Any] = allow
+            ? ["behavior": "allow", "updatedInput": (try? JSONSerialization.jsonObject(with: input)) ?? [String: Any]()]
+            : ["behavior": "deny", "message": denyMessage]
+        return ["type": "control_response",
+                "response": ["subtype": "success", "request_id": id, "response": behavior]]
+    }
+
+    private static func line(_ object: [String: Any]) -> Data? {
+        guard var line = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        line.append(0x0A)
+        return line
+    }
+
+    @discardableResult
+    private func writeLine(_ object: [String: Any], to fd: Int32) -> Bool {
+        guard let line = Self.line(object) else { return false }
+        return writeLock.withLock { Self.writeAll(line, to: fd) }
     }
 
     private static func writeAll(_ data: Data, to fd: Int32) -> Bool {
@@ -251,4 +426,9 @@ public final class ClaudeCodeSession: LLMClient {
 enum ClaudeCodeEvent: Equatable {
     case delta(String)
     case result(error: LLMError?)
+    /// An error result with subtype `error_during_execution` (what an
+    /// interrupted turn ends with), classified as any other error result.
+    case executionError(LLMError)
+    case toolUse(String)
+    case toolRequest(ToolRequest)
 }

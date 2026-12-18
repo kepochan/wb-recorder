@@ -10,6 +10,9 @@ public enum LLMError: Error, Equatable {
     case badResponse
     /// Nothing came for too long (`LLMIdleTimeout`): the turn is stalled.
     case timedOut
+    /// The user stopped the turn (`ClaudeCodeSession.interrupt()`); the
+    /// session goes on.
+    case interrupted
 }
 
 extension LLMError {
@@ -19,7 +22,7 @@ extension LLMError {
     public var endsAssistant: Bool {
         switch self {
         case .notInstalled, .notLoggedIn, .processDied: return true
-        case .http, .badResponse, .timedOut: return false
+        case .http, .badResponse, .timedOut, .interrupted: return false
         }
     }
 

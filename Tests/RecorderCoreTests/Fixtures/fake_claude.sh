@@ -50,4 +50,51 @@ case "$mode" in
     echo '{"type":"result","is_error":false}'
     cat > /dev/null
     ;;
+  control)
+    # Scripted stdio control protocol. $2 is a file that receives every stdin
+    # line, for the test to read. The user message's content picks the turn:
+    #   "tool"      a tool_use block starts, then a can_use_tool request
+    #               (req-1, Read); once answered, text "done" and a result;
+    #   "toolhold"  the same request, but an answer ends nothing;
+    #   "hold"      text "a", then silence;
+    #   anything    text "ok" and a result.
+    # An interrupt is answered, then the turn ends with error_during_execution.
+    log="$2"
+    : > "$log"
+    awaiting=""
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >> "$log"
+      case "$line" in
+        *'"subtype":"initialize"'*)
+          id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id"
+          ;;
+        *'"subtype":"interrupt"'*)
+          id=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$id"
+          echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"None"}'
+          awaiting=""
+          ;;
+        *'"type":"control_response"'*)
+          if [ "$awaiting" = "answer" ]; then
+            echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}'
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+          fi
+          awaiting=""
+          ;;
+        *'"content":"tool"'*|*'"content":"toolhold"'*)
+          case "$line" in *'"content":"tool"'*) awaiting="answer" ;; *) awaiting="hold" ;; esac
+          echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}}}'
+          echo '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"/tmp/x.swift"},"tool_use_id":"toolu_1","permission_suggestions":[]}}'
+          ;;
+        *'"content":"hold"'*)
+          echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}'
+          ;;
+        *)
+          echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}'
+          echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+          ;;
+      esac
+    done
+    ;;
 esac

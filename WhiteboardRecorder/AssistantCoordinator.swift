@@ -604,6 +604,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         case let .http(status)?: return "The Anthropic API answered with HTTP \(status)\(status == 429 || status == 529 ? " (busy, try again)" : "")."
         case .badResponse?: return "Claude's answer could not be read."
         case .timedOut?: return "No answer from Claude for \(Int(answerIdleTimeout)) seconds."
+        case .interrupted?: return "Stopped."
         case nil: return error.localizedDescription
         }
     }
