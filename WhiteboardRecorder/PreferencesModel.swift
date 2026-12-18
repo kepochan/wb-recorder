@@ -26,6 +26,8 @@ final class PreferencesModel: ObservableObject {
     @Published var anthropicKey = ""
     @Published var analysisLanguage = "fr"
     @Published var assistantVocabulary = ""
+    /// The folder the assistant may read when Code is turned on; nil: none.
+    @Published var codeFolder: URL?
     @Published var assistantInstalled = false
     /// Non-nil while the install runs: the fraction of the model downloaded.
     @Published var installProgress: Double?
@@ -61,6 +63,7 @@ final class PreferencesModel: ObservableObject {
         assistantBackend = preferences.assistantBackend
         analysisLanguage = preferences.analysisLanguage
         assistantVocabulary = preferences.assistantVocabulary
+        codeFolder = preferences.codeFolder
         assistantInstalled = AssistantInstaller.isInstalled()
         // The switch is only on when there is something to run: a model
         // removed by hand (or a newer version not yet fetched) turns it off.
@@ -119,6 +122,7 @@ final class PreferencesModel: ObservableObject {
         preferences.assistantBackend = assistantBackend
         preferences.analysisLanguage = analysisLanguage
         preferences.assistantVocabulary = assistantVocabulary
+        preferences.codeFolder = codeFolder
         let trimmedAnthropicKey = anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedAnthropicKey.isEmpty {
             anthropicKeychain.delete()
@@ -238,5 +242,13 @@ final class PreferencesModel: ObservableObject {
         panel.canChooseFiles = false
         panel.directoryURL = saveFolder
         if panel.runModal() == .OK, let url = panel.url { saveFolder = url }
+    }
+
+    func chooseCodeFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = codeFolder
+        if panel.runModal() == .OK, let url = panel.url { codeFolder = url }
     }
 }

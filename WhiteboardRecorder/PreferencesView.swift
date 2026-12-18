@@ -161,6 +161,22 @@ struct PreferencesView: View {
             Text(error).font(.caption).foregroundStyle(.red)
         }
 
+        HStack {
+            Text("Code folder")
+            Spacer()
+            Text(model.codeFolder?.lastPathComponent ?? "None")
+                .foregroundStyle(.secondary)
+                .help(model.codeFolder?.path ?? "")
+            if model.codeFolder != nil {
+                Button("Clear") { model.codeFolder = nil }
+            }
+            Button("Choose…") { model.chooseCodeFolder() }
+        }
+        Text("The assistant can read this folder when you turn Code on in its window.")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.secondary)
+
         TextField("Names to spell right", text: $model.assistantVocabulary, prompt: Text("Keyban, Square 8"))
         Text("Comma-separated. The transcript often mishears names; the assistant is told to spell these exactly. Used from the next recording.")
             .font(.caption)

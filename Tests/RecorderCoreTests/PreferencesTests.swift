@@ -111,3 +111,12 @@ private func makePreferences() -> Preferences {
     preferences.assistantVocabulary = " Keyban, Square 8 ,, Kei "
     #expect(preferences.assistantVocabularyTerms == ["Keyban", "Square 8", "Kei"])
 }
+
+@Test func codeFolderIsUnsetByDefault() {
+    let preferences = makePreferences()
+    #expect(preferences.codeFolder == nil)
+    preferences.codeFolder = URL(fileURLWithPath: "/Users/someone/work/repo")
+    #expect(preferences.codeFolder?.path == "/Users/someone/work/repo")
+    preferences.codeFolder = nil
+    #expect(preferences.codeFolder == nil)
+}

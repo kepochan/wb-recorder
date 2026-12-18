@@ -147,6 +147,20 @@ public final class Preferences {
             .filter { !$0.isEmpty }
     }
 
+    /// The folder the assistant may read when Code is turned on in its
+    /// window; nil until chosen. Kept as a plain path (no bookmark: the app
+    /// is not sandboxed).
+    public var codeFolder: URL? {
+        get {
+            let path = defaults.string(forKey: "assistantCodeFolder") ?? ""
+            return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
+        }
+        set {
+            if let newValue { defaults.set(newValue.path, forKey: "assistantCodeFolder") }
+            else { defaults.removeObject(forKey: "assistantCodeFolder") }
+        }
+    }
+
     public static let assistantBackends = ["local-claude", "api"]
     public static let analysisLanguages = ["fr", "en", "ja"]
 

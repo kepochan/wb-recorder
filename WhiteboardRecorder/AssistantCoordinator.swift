@@ -38,6 +38,28 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// total, so a long answer that keeps streaming is never cut.
     static let answerIdleTimeout: TimeInterval = 60
 
+    /// The answer being written: what Stop, Approve and Deny act on.
+    private final class AnswerInFlight {
+        let entry: UUID
+        /// Where the session's transcript stood before this request.
+        let transcriptCursor: Int
+        /// This request carried the earlier exchanges (re-armed if it fails).
+        let carriedReplay: Bool
+        var task: Task<Void, Never>?
+        /// Approve holds for the rest of the answer.
+        var approved = false
+        /// Tool requests waiting for Approve / Deny; the first one is shown.
+        var queue: [ToolRequest] = []
+        var toolActivity: String?
+        var stopRequested = false
+
+        init(entry: UUID, transcriptCursor: Int, carriedReplay: Bool) {
+            self.entry = entry
+            self.transcriptCursor = transcriptCursor
+            self.carriedReplay = carriedReplay
+        }
+    }
+
     /// Everything that belongs to one recording. Callbacks hold on to the
     /// instance they were made for and compare it with `live`: once the
     /// recording has stopped (or the assistant failed), `live` is something
@@ -61,6 +83,20 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         /// The inputs of the last successful write of the live file.
         var writtenTranscript: String?
         var writtenExchanges: [AssistantExchange]?
+        /// Claude on this Mac (access is possible), not the API.
+        let usesLocalClaude: Bool
+        /// `startLLM` ran once: a later client must be started by hand.
+        var llmStarted = false
+        /// What the running claude was launched with.
+        var access: ClaudeAccess = .none
+        /// A toggle asked while an answer (or a prompt) was under way.
+        var pendingAccess: ClaudeAccess?
+        /// The next request carries the meeting's earlier exchanges.
+        var replayExchanges = false
+        /// `mcpServers.whiteboard` of ~/.claude.json, read once per meeting.
+        var whiteboardEntry: Data?
+        var whiteboardChecked = false
+        var answer: AnswerInFlight?
 
         init(startedAt: Date, ring: LiveAudioRing, labeler: SharedSpeakerLabeler,
              transcript: MeetingTranscript, transcriber: VoxtralTranscriber, llm: LLMClient) {
@@ -70,6 +106,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             self.transcript = transcript
             self.transcriber = transcriber
             self.llm = llm
+            self.usesLocalClaude = llm is ClaudeCodeSession
             // Taps and "now" are dated on the audio the ring kept, the clock
             // the transcript dates its words on: wall time drifts away from
             // it whenever cycles are dropped, and a prompt's span then misses
@@ -122,7 +159,20 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.onTyped = { [weak self] text in
             self?.dispatch(.typedPromptSubmitted(text), label: "Prompt") ?? false
         }
+        model.onToggleCode = { [weak self] in self?.toggleCode() }
+        model.onToggleWhiteboard = { [weak self] in self?.toggleWhiteboard() }
+        model.onApprove = { [weak self] in self?.approve() }
+        model.onDeny = { [weak self] in self?.deny() }
+        model.onStop = { [weak self] in self?.stopAnswer() }
+        // A code folder chosen in Preferences mid-meeting enables the toggle.
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAccess() }
+        }
     }
+
+    private var defaultsObserver: NSObjectProtocol?
 
     /// True while the window belongs to the current recording, for the
     /// "Show Assistant" menu item.
@@ -182,6 +232,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         pendingWorkerSync = false
         wanted = false
         removeLiveFile()
+        removeMCPConfig()
     }
 
     /// After `capture.start()` returned.
@@ -221,6 +272,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         live = nil
         removeLiveFile()
+        removeMCPConfig()
+        clearAnswerControls()
         window?.close()
     }
 
@@ -281,6 +334,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                         transcript: transcript, transcriber: transcriber, llm: llm)
         self.live = live
         startLiveFile(live)
+        if let session = llm as? ClaudeCodeSession { wireTools(session, live: live) }
+        if live.usesLocalClaude { lookUpWhiteboard(live) }
 
         // Pump thread; the labeler has its own lock and touches no UI.
         transcriber.onLevels = { levels in labeler.add(levels) }
@@ -398,8 +453,11 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
     private func startLLM(_ live: Live) {
         let llm = live.llm
+        live.llmStarted = true
         let system = AssistantPrompts.system(analysisLanguage: preferences.analysisLanguage,
-                                             vocabulary: preferences.assistantVocabularyTerms)
+                                             vocabulary: preferences.assistantVocabularyTerms,
+                                             access: live.access,
+                                             whiteboardWorkspace: preferences.defaultWorkspaceID)
         live.tasks.append(Task { [weak self, weak live] in
             do {
                 try await llm.start(system: system)
@@ -447,35 +505,60 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 send(action, label: label, live: live)
             }
         }
+        // A prompt that ended with nothing heard is back to idle.
+        applyPendingAccessIfIdle(live)
         refresh()
         return sent
     }
 
     private func send(_ action: AssistantAction, label: String, live: Live) {
         let cursor = live.session.transcriptCursor
-        let request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
+        var request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
+        // After an access change, claude starts with nothing but the
+        // transcript: give it back what it already answered.
+        let carriedReplay = live.replayExchanges
+        if carriedReplay {
+            live.replayExchanges = false
+            if let earlier = AssistantPrompts.earlierExchanges(exchanges.snapshot()) {
+                request = earlier + "\n\n" + request
+            }
+        }
         let spoken = action.exchangeRecord.spoken
         let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false, spoken: spoken)
         model.answers.append(entry)
         exchanges.begin(id: entry.id, time: entry.time, action: label, spoken: spoken)
+        let answer = AnswerInFlight(entry: entry.id, transcriptCursor: cursor, carriedReplay: carriedReplay)
+        live.answer = answer
         let stream = LLMIdleTimeout.guarding(live.llm.send(request), idle: Self.answerIdleTimeout)
         // Inherits the main actor: the stream yields on a background thread,
         // and each `await` resumes here on the main thread.
-        live.tasks.append(Task { [weak self, weak live] in
+        let task = Task { [weak self, weak live] in
             do {
                 for try await chunk in stream {
                     guard let self, let live, self.live === live else { return }
+                    // Keep-alives while a tool request waits for the user.
+                    if chunk.isEmpty { continue }
+                    if answer.toolActivity != nil {
+                        answer.toolActivity = nil
+                        self.refresh()
+                    }
                     self.model.appendText(chunk, to: entry.id)
                     self.exchanges.setAnswer(self.model.text(of: entry.id), for: entry.id)
                 }
                 guard let self, let live, self.live === live else { return }
+                // Stop on the API backend cancels this task, which ends the
+                // stream quietly.
+                if answer.stopRequested && Task.isCancelled {
+                    self.answerStopped(live, answer: answer)
+                    return
+                }
                 if self.model.text(of: entry.id).isEmpty {
                     self.model.appendText("(no answer)", to: entry.id)
                 }
                 self.exchanges.setAnswer(self.model.text(of: entry.id), for: entry.id)
                 self.exchanges.finish(id: entry.id, failed: false)
                 _ = live.session.handle(.answerFinished)
-                self.refresh()
+                self.answerEnded(live, answer: answer)
             } catch {
                 guard let self, let live, self.live === live else { return }
                 if LLMError.endsAssistant(error) {
@@ -485,28 +568,61 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                     self.exchanges.setAnswer(partial.isEmpty ? note : partial + "\n" + note, for: entry.id)
                     self.exchanges.finish(id: entry.id, failed: true)
                     self.fail(live, detail: Self.describe(error))
+                } else if (error as? LLMError) == .interrupted
+                            || (answer.stopRequested && error is CancellationError) {
+                    self.answerStopped(live, answer: answer)
                 } else {
-                    self.answerFailed(live, entry: entry.id, error: error, transcriptCursor: cursor)
+                    self.answerFailed(live, answer: answer, error: error)
                 }
             }
-        })
+        }
+        answer.task = task
+        live.tasks.append(task)
+    }
+
+    /// The user's Stop: the answer keeps what was written, marked stopped.
+    /// Not a failure, neither in the window nor in the private note.
+    private func answerStopped(_ live: Live, answer: AnswerInFlight) {
+        let entry = answer.entry
+        model.appendText(model.text(of: entry).isEmpty ? "(stopped)" : "\n(stopped)", to: entry)
+        exchanges.setAnswer(model.text(of: entry), for: entry)
+        exchanges.finish(id: entry, failed: false)
+        // A cancelled API request leaves no trace in its conversation: the
+        // transcript it carried goes again with the next one. Claude on this
+        // Mac did read it.
+        if !live.usesLocalClaude {
+            live.session.rewindTranscript(to: answer.transcriptCursor)
+        }
+        _ = live.session.handle(.answerFinished)
+        answerEnded(live, answer: answer)
     }
 
     /// One answer failed (overloaded API, error result, stalled turn): say so
     /// in that answer and give the buttons back. Only a missing or dead
     /// backend ends the assistant (`LLMError.endsAssistant`).
-    private func answerFailed(_ live: Live, entry: UUID, error: Error, transcriptCursor: Int) {
+    private func answerFailed(_ live: Live, answer: AnswerInFlight, error: Error) {
+        let entry = answer.entry
         let note = "(failed: \(Self.describe(error)))"
         model.appendText(model.text(of: entry).isEmpty ? note : "\n" + note, to: entry)
         exchanges.setAnswer(model.text(of: entry), for: entry)
         exchanges.finish(id: entry, failed: true)
         // The transcript this request carried may never have reached the
-        // model: send it again with the next one.
-        live.session.rewindTranscript(to: transcriptCursor)
+        // model: send it again with the next one, with the earlier exchanges
+        // if it carried them.
+        live.session.rewindTranscript(to: answer.transcriptCursor)
+        if answer.carriedReplay { live.replayExchanges = true }
         _ = live.session.handle(.answerFinished)
         if (error as? LLMError) == .timedOut, live.llm is ClaudeCodeSession {
             restartClaude(live)
         }
+        answerEnded(live, answer: answer)
+    }
+
+    /// Every way an answer ends but the assistant's failure: the approval
+    /// bar, Stop and the tool line go, and a toggle that waited applies.
+    private func answerEnded(_ live: Live, answer: AnswerInFlight) {
+        if live.answer === answer { live.answer = nil }
+        applyPendingAccessIfIdle(live)
         refresh()
     }
 
@@ -514,12 +630,170 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// refuses every later request until it does: end that process and start
     /// a fresh one. It remembers nothing, so the next request carries the
     /// whole transcript again. Buttons wait for it ("Starting Claude…").
+    /// Also how an access change takes effect (`applyAccess`).
     private func restartClaude(_ live: Live) {
         live.llm.stop()
         live.llmReady = false
-        live.llm = ClaudeCodeSession()
+        let session = ClaudeCodeSession(access: live.access,
+                                        mcpConfig: live.access.whiteboard ? WhiteboardMCP.defaultConfigURL : nil)
+        wireTools(session, live: live)
+        live.llm = session
         live.session.rewindTranscript(to: 0)
-        startLLM(live)
+        // Before the first start (speech model still loading), `launch`
+        // starts whichever client is there then.
+        if live.llmStarted { startLLM(live) }
+    }
+
+    // MARK: - Access, approval, Stop
+
+    private func toggleCode() {
+        guard let live, model.canUseCode else { return }
+        var next = live.pendingAccess ?? live.access
+        if next.codeFolder != nil {
+            next.codeFolder = nil
+        } else {
+            guard let folder = preferences.codeFolder else { return }
+            next.codeFolder = folder
+        }
+        requestAccess(next, live: live)
+    }
+
+    private func toggleWhiteboard() {
+        guard let live, model.canUseWhiteboard else { return }
+        var next = live.pendingAccess ?? live.access
+        next.whiteboard.toggle()
+        requestAccess(next, live: live)
+    }
+
+    /// Applies at once when nothing is under way, else when it ends: a
+    /// restart mid-answer would lose it, and one while a prompt is open or
+    /// waiting would send it to a claude still starting.
+    private func requestAccess(_ next: ClaudeAccess, live: Live) {
+        live.pendingAccess = next == live.access ? nil : next
+        model.access = next
+        applyPendingAccessIfIdle(live)
+        refresh()
+    }
+
+    private func applyPendingAccessIfIdle(_ live: Live) {
+        guard self.live === live, live.answer == nil, live.session.state == .idle,
+              let next = live.pendingAccess else { return }
+        live.pendingAccess = nil
+        guard next != live.access else { return }
+        applyAccess(next, live: live)
+    }
+
+    /// Relaunches claude with `next`; it gets the whole transcript and the
+    /// earlier exchanges with its first request.
+    private func applyAccess(_ next: ClaudeAccess, live: Live) {
+        var next = next
+        if next.whiteboard {
+            do {
+                guard let entry = live.whiteboardEntry else { throw CocoaError(.fileReadNoSuchFile) }
+                try WhiteboardMCP.writeConfig(entry, to: WhiteboardMCP.defaultConfigURL)
+            } catch {
+                // Never `whiteboard` without its config: claude would ask
+                // for permissions with no server to use them on.
+                next.whiteboard = false
+                model.answers.append(.init(time: Date(), action: "Whiteboard",
+                                           text: "Whiteboard could not be turned on: \(error.localizedDescription)",
+                                           isNote: true))
+            }
+        }
+        if !next.whiteboard { removeMCPConfig() }
+        model.access = next
+        guard next != live.access else { return }
+        live.access = next
+        restartClaude(live)
+        live.replayExchanges = true
+    }
+
+    /// Reads ~/.claude.json off the main thread (it can be large).
+    private func lookUpWhiteboard(_ live: Live) {
+        live.tasks.append(Task { [weak self, weak live] in
+            let entry = await Task.detached { WhiteboardMCP.entry() }.value
+            guard let self, let live, self.live === live else { return }
+            live.whiteboardEntry = entry
+            live.whiteboardChecked = true
+            self.refreshAccess()
+        })
+    }
+
+    private func wireTools(_ session: ClaudeCodeSession, live: Live) {
+        // Reader thread: hop to the main thread, as every other callback.
+        session.onToolRequest = { [weak self, weak live, weak session] request in
+            DispatchQueue.main.async {
+                guard let session else { return }
+                guard let self, let live else { session.respond(to: request.id, allow: false); return }
+                self.toolRequested(request, session: session, live: live)
+            }
+        }
+        session.onToolUse = { [weak self, weak live, weak session] name in
+            DispatchQueue.main.async {
+                guard let self, let live, let session, self.live === live, live.llm === session,
+                      let answer = live.answer, !answer.stopRequested else { return }
+                answer.toolActivity = ToolDescription.activity(toolName: name)
+                self.refresh()
+            }
+        }
+    }
+
+    private func toolRequested(_ request: ToolRequest, session: ClaudeCodeSession, live: Live) {
+        guard self.live === live, live.llm === session, let answer = live.answer, !answer.stopRequested else {
+            session.respond(to: request.id, allow: false)
+            return
+        }
+        if answer.approved {
+            session.respond(to: request.id, allow: true)
+            return
+        }
+        answer.queue.append(request)
+        refresh()
+    }
+
+    /// Holds for the rest of this answer, so requests already queued go too.
+    private func approve() {
+        guard let live, let answer = live.answer, !answer.queue.isEmpty,
+              let session = live.llm as? ClaudeCodeSession else { return }
+        answer.approved = true
+        for request in answer.queue { session.respond(to: request.id, allow: true) }
+        answer.queue.removeAll()
+        refresh()
+    }
+
+    /// Refuses the tool shown; Claude answers without it.
+    private func deny() {
+        guard let live, let answer = live.answer, !answer.queue.isEmpty,
+              let session = live.llm as? ClaudeCodeSession else { return }
+        let request = answer.queue.removeFirst()
+        session.respond(to: request.id, allow: false)
+        refresh()
+    }
+
+    /// Claude on this Mac is interrupted (a pending tool request is denied
+    /// on the way) and the turn ends with `LLMError.interrupted`; an API
+    /// request is cancelled.
+    private func stopAnswer() {
+        guard let live, let answer = live.answer, !answer.stopRequested else { return }
+        answer.stopRequested = true
+        answer.queue.removeAll()
+        answer.toolActivity = nil
+        if let session = live.llm as? ClaudeCodeSession {
+            session.interrupt()
+        } else {
+            answer.task?.cancel()
+        }
+        refresh()
+    }
+
+    private func removeMCPConfig() {
+        let url = WhiteboardMCP.defaultConfigURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            Self.log.error("Could not remove the MCP config: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     // MARK: - State
@@ -529,8 +803,16 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             model.canRequest = false
             model.canTapPrompt = false
             model.isBusy = false
+            clearAnswerControls()
             return
         }
+        let answer = live.answer
+        model.canStop = answer.map { !$0.stopRequested } ?? false
+        model.pendingApproval = answer?.queue.first.map {
+            ToolDescription.approval(toolName: $0.toolName, input: $0.input, codeFolder: live.access.codeFolder)
+        }
+        model.toolActivity = answer?.toolActivity
+        refreshAccess()
         let ready = live.transcriberRunning && live.llmReady
         model.canRequest = ready && live.session.canRequest
         model.canTapPrompt = ready && live.session.canTapPrompt
@@ -541,6 +823,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             model.status = "Loading the speech model…"
         } else if !live.llmReady {
             model.status = "Starting Claude…"
+        } else if answer?.stopRequested == true {
+            model.status = "Stopping…"
+        } else if model.pendingApproval != nil {
+            model.status = "Waiting for your approval"
+        } else if let activity = model.toolActivity {
+            model.status = activity
         } else if live.session.state == .answering || isWaiting(live) {
             model.status = "Asking Claude…"
         } else if model.promptOpen {
@@ -550,6 +838,54 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         model.statusIsError = false
         model.detail = nil
+    }
+
+    /// The toggles: what can be turned on (or off), and why not.
+    private func refreshAccess() {
+        guard let live else {
+            model.canUseCode = false
+            model.canUseWhiteboard = false
+            model.codeFolderName = nil
+            model.accessUnavailableReason = nil
+            model.codeUnavailableReason = nil
+            model.whiteboardUnavailableReason = nil
+            return
+        }
+        let chosen = live.pendingAccess ?? live.access
+        let folder = preferences.codeFolder
+        var isDirectory: ObjCBool = false
+        let folderExists = folder.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isDirectory) } ?? false
+        model.codeFolderName = (chosen.codeFolder ?? folder)?.lastPathComponent
+        guard live.usesLocalClaude else {
+            model.canUseCode = false
+            model.canUseWhiteboard = false
+            model.accessUnavailableReason = "Needs Claude on this Mac"
+            model.codeUnavailableReason = model.accessUnavailableReason
+            model.whiteboardUnavailableReason = model.accessUnavailableReason
+            return
+        }
+        // What is on can always be turned off.
+        let codeReason: String? = chosen.codeFolder != nil ? nil
+            : folder == nil ? "Choose a code folder in Preferences"
+            : !(folderExists && isDirectory.boolValue) ? "The code folder chosen in Preferences no longer exists"
+            : nil
+        let whiteboardReason: String? = chosen.whiteboard ? nil
+            : !live.whiteboardChecked ? "Looking for the Whiteboard MCP in Claude Code…"
+            : live.whiteboardEntry == nil ? "No Whiteboard MCP in Claude Code"
+            : nil
+        model.canUseCode = codeReason == nil
+        model.canUseWhiteboard = whiteboardReason == nil
+        model.codeUnavailableReason = codeReason
+        model.whiteboardUnavailableReason = whiteboardReason
+        let reasons = [codeReason.map { "Code: \($0)" }, whiteboardReason.map { "Whiteboard: \($0)" }].compactMap { $0 }
+        model.accessUnavailableReason = reasons.isEmpty ? nil : reasons.joined(separator: "\n")
+    }
+
+    /// Nothing to stop, approve or watch: no answer is under way.
+    private func clearAnswerControls() {
+        model.canStop = false
+        model.pendingApproval = nil
+        model.toolActivity = nil
     }
 
     private func isWaiting(_ live: Live) -> Bool {
@@ -565,6 +901,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.canRequest = false
         model.canTapPrompt = false
         model.promptOpen = false
+        clearAnswerControls()
+        refreshAccess()
     }
 
     /// The worker or the LLM failed: stop the assistant, keep its answers on
@@ -575,6 +913,10 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         tearDown(failed)
         live = nil
         removeLiveFile()
+        // After `tearDown` stopped claude, which may have read it.
+        removeMCPConfig()
+        clearAnswerControls()
+        refreshAccess()
         model.status = Self.stoppedMessage
         model.detail = detail
         model.statusIsError = true

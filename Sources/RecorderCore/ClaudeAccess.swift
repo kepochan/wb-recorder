@@ -68,3 +68,56 @@ public enum ClaudeLaunch {
         return args
     }
 }
+
+/// What a tool use looks like to the user: the approval line and the status
+/// line while it runs.
+public enum ToolDescription {
+    static let whiteboardPrefix = "mcp__whiteboard__"
+    /// The input fields worth showing, in order of preference.
+    static let detailFields = ["file_path", "path", "pattern", "title", "slug", "query"]
+    static let maxLength = 80
+
+    /// e.g. "Read the code: Sources/App.swift", "Whiteboard: update ticket — Fix login".
+    public static func approval(toolName: String, input: Data, codeFolder: URL? = nil) -> String {
+        let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
+        let detail = detailFields.lazy
+            .compactMap { (object[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+            .map { relative($0, to: codeFolder) }
+        let line: String
+        switch toolName {
+        case "Read": line = "Read the code" + (detail.map { ": \($0)" } ?? "")
+        case "Grep": line = "Search the code" + (detail.map { ": \($0)" } ?? "")
+        case "Glob": line = "Find files in the code" + (detail.map { ": \($0)" } ?? "")
+        default:
+            let name = humanized(toolName)
+            line = (isWhiteboard(toolName) ? "Whiteboard: \(name)" : name) + (detail.map { " — \($0)" } ?? "")
+        }
+        let flat = line.replacingOccurrences(of: "\n", with: " ")
+        return flat.count <= maxLength ? flat : String(flat.prefix(maxLength - 1)) + "…"
+    }
+
+    /// The status line while Claude uses the tool.
+    public static func activity(toolName: String) -> String {
+        switch toolName {
+        case "Read", "Grep", "Glob": return "Reading the code…"
+        case _ where isWhiteboard(toolName): return "Using Whiteboard…"
+        default: return "Using \(humanized(toolName))…"
+        }
+    }
+
+    static func isWhiteboard(_ toolName: String) -> Bool { toolName.hasPrefix(whiteboardPrefix) }
+
+    static func humanized(_ toolName: String) -> String {
+        let bare = isWhiteboard(toolName) ? String(toolName.dropFirst(whiteboardPrefix.count)) : toolName
+        return bare.replacingOccurrences(of: "_", with: " ")
+    }
+
+    /// A path inside the code folder, shown from the folder; anything else as is.
+    static func relative(_ value: String, to folder: URL?) -> String {
+        guard let folder else { return value }
+        let base = folder.standardizedFileURL.path.hasSuffix("/")
+            ? folder.standardizedFileURL.path : folder.standardizedFileURL.path + "/"
+        return value.hasPrefix(base) ? String(value.dropFirst(base.count)) : value
+    }
+}

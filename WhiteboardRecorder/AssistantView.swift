@@ -23,11 +23,36 @@ import SwiftUI
     @Published var canRequest = false
     @Published var canTapPrompt = false
 
+    // Access for this meeting (Code, Whiteboard), off when it starts.
+    /// What the user chose; a change asked mid-answer applies when it ends.
+    @Published var access: ClaudeAccess = .none
+    /// The toggles can be used (to turn on, or to turn off what is on).
+    @Published var canUseCode = false
+    @Published var canUseWhiteboard = false
+    /// The folder Code would read, for the menu ("Code (repo)").
+    @Published var codeFolderName: String?
+    /// Why a toggle is off, as help text: the API backend's reason for both,
+    /// else the reasons of the unavailable ones.
+    @Published var accessUnavailableReason: String?
+    @Published var codeUnavailableReason: String?
+    @Published var whiteboardUnavailableReason: String?
+    /// What Claude wants to do, waiting for Approve / Deny.
+    @Published var pendingApproval: String?
+    /// An answer is in flight (thinking, streaming, tools or approval).
+    @Published var canStop = false
+    /// "Reading the code…", "Using Whiteboard…" while a tool runs.
+    @Published var toolActivity: String?
+
     var onPrompt: () -> Void = {}
     var onPanic: () -> Void = {}
     var onAnalyze: () -> Void = {}
     /// True when the request went out: only then does the view clear the field.
     var onTyped: (String) -> Bool = { _ in false }
+    var onToggleCode: () -> Void = {}
+    var onToggleWhiteboard: () -> Void = {}
+    var onApprove: () -> Void = {}
+    var onDeny: () -> Void = {}
+    var onStop: () -> Void = {}
 
     /// Answers are kept for the meeting only.
     func reset() {
@@ -39,6 +64,16 @@ import SwiftUI
         promptOpen = false
         canRequest = false
         canTapPrompt = false
+        access = .none
+        canUseCode = false
+        canUseWhiteboard = false
+        codeFolderName = nil
+        accessUnavailableReason = nil
+        codeUnavailableReason = nil
+        whiteboardUnavailableReason = nil
+        pendingApproval = nil
+        canStop = false
+        toolActivity = nil
     }
 
     func appendText(_ text: String, to id: UUID) {

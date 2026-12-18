@@ -99,4 +99,28 @@ struct ClaudeAccessTests {
         #expect(WhiteboardMCP.defaultConfigURL.deletingLastPathComponent()
                 == LiveMeetingFile.defaultURL.deletingLastPathComponent())
     }
+    @Test func approvalLinesNameTheToolAndItsTarget() {
+        let folder = URL(fileURLWithPath: "/Users/someone/code")
+        func json(_ o: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: o) }
+        #expect(ToolDescription.approval(toolName: "Read", input: json(["file_path": "/Users/someone/code/Sources/App.swift"]),
+                                         codeFolder: folder) == "Read the code: Sources/App.swift")
+        #expect(ToolDescription.approval(toolName: "Grep", input: json(["pattern": "func start", "path": "/elsewhere"]),
+                                         codeFolder: folder) == "Search the code: /elsewhere")
+        #expect(ToolDescription.approval(toolName: "Glob", input: json([:])) == "Find files in the code")
+        #expect(ToolDescription.approval(toolName: "mcp__whiteboard__update_ticket",
+                                         input: json(["id": "u-1", "title": "Fix login"])) == "Whiteboard: update ticket — Fix login")
+        #expect(ToolDescription.approval(toolName: "mcp__whiteboard__list_workspaces", input: Data("not json".utf8))
+                == "Whiteboard: list workspaces")
+        let long = ToolDescription.approval(toolName: "mcp__whiteboard__create_ticket",
+                                            input: json(["title": String(repeating: "x", count: 200)]))
+        #expect(long.count == 80)
+        #expect(long.hasSuffix("…"))
+    }
+
+    @Test func activityLinesSayWhatClaudeIsDoing() {
+        #expect(ToolDescription.activity(toolName: "Read") == "Reading the code…")
+        #expect(ToolDescription.activity(toolName: "Glob") == "Reading the code…")
+        #expect(ToolDescription.activity(toolName: "mcp__whiteboard__read_ticket") == "Using Whiteboard…")
+        #expect(ToolDescription.activity(toolName: "WebSearch") == "Using WebSearch…")
+    }
 }
