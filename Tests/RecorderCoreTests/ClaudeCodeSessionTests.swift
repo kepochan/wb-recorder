@@ -137,8 +137,12 @@ struct ClaudeCodeSessionControlTests {
     let base = ClaudeCodeSessionTests()
     let log = FileManager.default.temporaryDirectory.appendingPathComponent("control-\(UUID().uuidString).log")
 
+    /// Never the real Live folder: an access-on session runs in a temp dir.
+    let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("control-cwd-\(UUID().uuidString)")
+
     func session(access: ClaudeAccess = .none) throws -> ClaudeCodeSession {
-        ClaudeCodeSession(executable: try base.fakeClaude("control '\(log.path)'"), access: access)
+        ClaudeCodeSession(executable: try base.fakeClaude("control '\(log.path)'"), access: access,
+                          searchDirectories: [], workingDirectory: cwd)
     }
 
     /// The JSON objects the fake received, in order.
@@ -296,6 +300,39 @@ struct ClaudeCodeSessionControlTests {
         let lines = try received()
         #expect(lines.count == 1)
         #expect(lines.first?["type"] as? String == "user")
+    }
+
+    @Test func aRequestWithNoTurnInFlightIsDeniedAtOnce() async throws {
+        let session = try session()
+        let asked = Box<ToolRequest>()
+        session.onToolRequest = { asked.append($0) }
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        #expect(try await base.collect(session.send("stray")) == ["ok"])
+        try await waitFor { try !controlResponses().isEmpty }
+        let response = try #require(try controlResponses().first)
+        #expect(response["request_id"] as? String == "req-2")
+        #expect((response["response"] as? [String: Any])?["behavior"] as? String == "deny")
+        #expect(asked.values.isEmpty)
+        // Not kept as pending: a late Allow sends nothing.
+        session.respond(to: "req-2", allow: true)
+        #expect(try await base.collect(session.send("next")) == ["ok"])
+        #expect(try controlResponses().count == 1)
+    }
+
+    @Test func anAccessOnSessionRunsInTheGivenFolder() async throws {
+        let session = try session(access: ClaudeAccess(whiteboard: true))
+        try await session.start(system: "sys")
+        defer { session.stop() }
+        #expect(try await base.collect(session.send("hi")) == ["ok"])
+        #expect(FileManager.default.fileExists(atPath: cwd.path))
+    }
+
+    @Test func theInterruptSubtypeIsKnownWhateverIsError() {
+        let flagged = Data(#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"None"}"#.utf8)
+        #expect(ClaudeCodeSession.event(from: flagged) == .executionError(.badResponse))
+        let unflagged = Data(#"{"type":"result","subtype":"error_during_execution","is_error":false,"result":"None"}"#.utf8)
+        #expect(ClaudeCodeSession.event(from: unflagged) == .executionError(.badResponse))
     }
 
     @Test func toolEventParsing() {

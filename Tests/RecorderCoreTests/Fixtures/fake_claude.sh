@@ -57,6 +57,7 @@ case "$mode" in
     #               (req-1, Read); once answered, text "done" and a result;
     #   "toolhold"  the same request, but an answer ends nothing;
     #   "hold"      text "a", then silence;
+    #   "stray"     text "ok" and a result, then a request (req-2) after it;
     #   anything    text "ok" and a result.
     # An interrupt is answered, then the turn ends with error_during_execution.
     log="$2"
@@ -86,6 +87,12 @@ case "$mode" in
           case "$line" in *'"content":"tool"'*) awaiting="answer" ;; *) awaiting="hold" ;; esac
           echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}}}'
           echo '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"/tmp/x.swift"},"tool_use_id":"toolu_1","permission_suggestions":[]}}'
+          ;;
+        *'"content":"stray"'*)
+          # A turn that ends, then a request with no turn in flight.
+          echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}'
+          echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+          echo '{"type":"control_request","request_id":"req-2","request":{"subtype":"can_use_tool","tool_name":"Grep","input":{"pattern":"x"}}}'
           ;;
         *'"content":"hold"'*)
           echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}'

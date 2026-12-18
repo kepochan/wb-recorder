@@ -35,6 +35,8 @@ public struct ToolRequest: Equatable, Sendable {
 public final class ClaudeCodeSession: LLMClient {
     private let explicitExecutable: URL?
     private let searchDirectories: [URL]
+    /// Where claude runs when an access is on (tests pass a temp dir).
+    private let workingDirectory: URL
     private let access: ClaudeAccess
     private let mcpConfig: URL?
 
@@ -90,7 +92,9 @@ public final class ClaudeCodeSession: LLMClient {
         ])
     }
 
-    init(executable: URL?, access: ClaudeAccess = .none, mcpConfig: URL? = nil, searchDirectories: [URL]) {
+    init(executable: URL?, access: ClaudeAccess = .none, mcpConfig: URL? = nil, searchDirectories: [URL],
+         workingDirectory: URL = ClaudeLaunch.emptyWorkingDirectory) {
+        self.workingDirectory = workingDirectory
         self.explicitExecutable = executable
         self.access = access
         self.mcpConfig = mcpConfig
@@ -127,7 +131,7 @@ public final class ClaudeCodeSession: LLMClient {
             child.currentDirectoryURL = URL(fileURLWithPath: "/")
         } else {
             // An empty folder, never the repo: Read/Grep/Glob see only what is granted.
-            let cwd = ClaudeLaunch.emptyWorkingDirectory
+            let cwd = workingDirectory
             do { try LiveMeetingFile.preparePrivateFolder(cwd) } catch { throw LLMError.notInstalled }
             child.currentDirectoryURL = cwd
         }
@@ -286,11 +290,12 @@ public final class ClaudeCodeSession: LLMClient {
                   let text = delta["text"] as? String else { return nil }
             return .delta(text)
         case "result":
+            let message = object["result"] as? String ?? ""
+            // What an interrupted turn ends with, whatever its is_error says.
+            if object["subtype"] as? String == "error_during_execution" {
+                return .executionError(classify(message))
+            }
             if object["is_error"] as? Bool == true {
-                let message = object["result"] as? String ?? ""
-                if object["subtype"] as? String == "error_during_execution" {
-                    return .executionError(classify(message))
-                }
                 return .result(error: classify(message))
             }
             return .result(error: nil)
@@ -333,12 +338,15 @@ public final class ClaudeCodeSession: LLMClient {
             let handler = lock.withLock { toolUseHandler }
             handler?(name)
         case let .toolRequest(request):
-            let (handler, keepAlive): (((ToolRequest) -> Void)?, Int?) = lock.withLock {
+            // No turn in flight: nobody would be asked, it is denied at once.
+            let (inTurn, handler, keepAlive): (Bool, ((ToolRequest) -> Void)?, Int?) = lock.withLock {
+                guard inFlight else { return (false, nil, nil) }
                 pendingRequests[request.id] = request.input
-                guard inFlight, keepAliveTurn != generation else { return (toolRequestHandler, nil) }
+                guard keepAliveTurn != generation else { return (true, toolRequestHandler, nil) }
                 keepAliveTurn = generation
-                return (toolRequestHandler, generation)
+                return (true, toolRequestHandler, generation)
             }
+            if !inTurn { denyNow(request); return }
             if let keepAlive { keepTurnAlive(keepAlive) }
             if let handler { handler(request) } else { respond(to: request.id, allow: false) }
         case nil:
@@ -346,12 +354,19 @@ public final class ClaudeCodeSession: LLMClient {
         }
     }
 
+    /// Denies a request that was never stored as pending.
+    private func denyNow(_ request: ToolRequest) {
+        let fd: Int32? = lock.withLock { process != nil && !dead && !stopped ? stdinFD : nil }
+        guard let fd else { return }
+        writeLine(Self.decision(id: request.id, allow: false, input: request.input), to: fd)
+    }
+
     /// While a tool request of `turn` waits for the user, yields `""` every
     /// 0.5 s so `LLMIdleTimeout` does not end the turn. Stops as soon as no
     /// request is pending or the turn is over.
     private func keepTurnAlive(_ turn: Int) {
         let target: AsyncThrowingStream<String, Error>.Continuation?? = lock.withLock {
-            guard generation == turn, inFlight, !pendingRequests.isEmpty else {
+            guard !stopped, generation == turn, inFlight, !pendingRequests.isEmpty else {
                 if keepAliveTurn == turn { keepAliveTurn = 0 }
                 return nil
             }
