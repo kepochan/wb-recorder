@@ -7,6 +7,8 @@ struct ConfigurationView: View {
     let onCancel: () -> Void
     let onClose: () -> Void
     let onSaveCopy: () -> Void
+    /// The title is what the user actually types: the cursor starts there.
+    @FocusState private var titleFocused: Bool
 
     var body: some View {
         Group {
@@ -118,6 +120,9 @@ struct ConfigurationView: View {
             }
 
             Form {
+                TextField("Title", text: $model.title, prompt: Text("What was this meeting?"))
+                    .focused($titleFocused)
+
                 // The list arrives from the network, and until it does the
                 // selection matches no row. A Picker in that state renders
                 // blank and drops the choices the user then makes, so it keeps
@@ -136,18 +141,20 @@ struct ConfigurationView: View {
                     Task { await model.loadTags() }
                 }
 
-                TextField("Title", text: $model.title)
-
                 // Two fields on one line: the day and the time are edited
                 // separately but write the same instant, and each keeps the
                 // other's value untouched.
-                HStack {
+                // In a LabeledContent so "Date" sits in the label column with
+                // the other fields instead of pushing the row out of line.
+                LabeledContent("Date") {
+                  HStack {
                     // .field rather than the default stepper style: measured
                     // and rendered offscreen, the stepper leaves the digits
                     // flush against the right edge of the box, while the plain
                     // field pads them on both sides.
                     DatePicker("Meeting date", selection: $model.recordedAt,
                                in: ...Date(), displayedComponents: .date)
+                        .labelsHidden()
                         .datePickerStyle(.field)
                         .fixedSize()
                     DatePicker("", selection: $model.recordedAt,
@@ -156,6 +163,7 @@ struct ConfigurationView: View {
                         .datePickerStyle(.field)
                         .fixedSize()
                     Spacer()
+                  }
                 }
 
                 // Raw API tokens are what travel; what the user reads says what
@@ -182,12 +190,14 @@ struct ConfigurationView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-            }
 
-            tagsSection
+                LabeledContent("Tags") { tagsSection }
 
-            if model.hasAssistantExchanges {
-                Toggle("Save the assistant's answers as a private note", isOn: $model.saveAssistantNote)
+                if model.hasAssistantExchanges {
+                    LabeledContent("Assistant") {
+                        Toggle("Save its answers as a private note", isOn: $model.saveAssistantNote)
+                    }
+                }
             }
 
             HStack {
@@ -196,11 +206,14 @@ struct ConfigurationView: View {
                 // copy has to be offered here, while the file still exists.
                 Button("Save a copy…", action: onSaveCopy)
                 Spacer()
-                Button("OK", action: onConfirm)
+                // Names what it does: the recording leaves for Whiteboard.
+                Button("Upload", action: onConfirm)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canConfirm)
             }
+            .padding(.top, 4)
         }
+        .onAppear { if model.title.isEmpty { titleFocused = true } }
     }
 
     /// The server's tag palette. Anything unknown falls back to the neutral
@@ -221,7 +234,11 @@ struct ConfigurationView: View {
 
     private var tagsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Tags").font(.subheadline)
+            TextField("Add a tag", text: $model.tagQuery, prompt: Text("Filter existing tags…"))
+                .labelsHidden()
+                .onSubmit {
+                    if let first = model.tagSuggestions.first { model.select(first) }
+                }
 
             if !model.selectedTags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -242,20 +259,26 @@ struct ConfigurationView: View {
                                 Button {
                                     model.remove(tag)
                                 } label: {
-                                    Text("\(tag.label) ✕")
+                                    HStack(spacing: 4) {
+                                        Text(tag.label)
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8, weight: .bold))
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .foregroundStyle(Self.color(named: tag.color))
+                                    .background(Self.color(named: tag.color).opacity(0.15),
+                                                in: RoundedRectangle(cornerRadius: 5))
+                                    .contentShape(RoundedRectangle(cornerRadius: 5))
                                 }
-                                .buttonStyle(.bordered)
-                                .tint(Self.color(named: tag.color))
+                                .buttonStyle(.plain)
+                                .help("Remove \(tag.label)")
+                                .accessibilityLabel("Remove tag \(tag.label)")
                             }
                         }
                     }
                 }
             }
-
-            TextField("Filter existing tags…", text: $model.tagQuery)
-                .onSubmit {
-                    if let first = model.tagSuggestions.first { model.select(first) }
-                }
 
             if !model.tagSuggestions.isEmpty {
                 HStack(spacing: 6) {
@@ -263,9 +286,20 @@ struct ConfigurationView: View {
                         Button {
                             model.select(tag)
                         } label: {
-                            Text(tag.label).foregroundStyle(Self.color(named: tag.color))
+                            HStack(spacing: 3) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text(tag.label)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .foregroundStyle(Self.color(named: tag.color))
+                            .overlay(RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(Self.color(named: tag.color).opacity(0.5), lineWidth: 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 5))
                         }
                         .buttonStyle(.plain)
+                        .help("Add \(tag.label)")
                     }
                 }
             }
