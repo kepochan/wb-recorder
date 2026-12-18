@@ -49,15 +49,17 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         if window?.isVisible != true {
             model.reload()
         }
-        NSApp.activate(ignoringOtherApps: true)
+        // A menu bar app (LSUIElement, accessory policy) is not allowed to
+        // make itself active on recent macOS: the window came up with grey
+        // traffic lights, not key, and the form only scrolled after a first
+        // click. A regular app may activate, so the app is one while
+        // Preferences is open (its icon shows in the Dock), and goes back to
+        // the menu bar when the window closes.
+        NSApp.setActivationPolicy(.regular)
         showWindow(nil)
-        // Opened from the menu bar, the app is not active yet: the window came
-        // up without being key, and the form only scrolled after a click in
-        // it. Once the menu has closed, make it key and give its content the
-        // focus so the scroll wheel works straight away.
         DispatchQueue.main.async { [weak self] in
             guard let window = self?.window else { return }
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             window.makeKeyAndOrderFront(nil)
             window.makeFirstResponder(window.contentView)
         }
@@ -78,6 +80,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
         let callback = onClose
         onClose = nil
         callback?()
