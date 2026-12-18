@@ -38,6 +38,8 @@ import SwiftUI
     @Published var whiteboardUnavailableReason: String?
     /// What Claude wants to do, waiting for Approve / Deny.
     @Published var pendingApproval: String?
+    /// The same, untruncated, for the hover help.
+    @Published var pendingApprovalFull: String?
     /// An answer is in flight (thinking, streaming, tools or approval).
     @Published var canStop = false
     /// "Reading the code…", "Using Whiteboard…" while a tool runs.
@@ -72,6 +74,7 @@ import SwiftUI
         codeUnavailableReason = nil
         whiteboardUnavailableReason = nil
         pendingApproval = nil
+        pendingApprovalFull = nil
         canStop = false
         toolActivity = nil
     }
@@ -308,7 +311,9 @@ struct AssistantView: View {
 
     private var dock: some View {
         VStack(spacing: 10) {
-            if let approval = model.pendingApproval { approvalBar(approval) }
+            if let approval = model.pendingApproval {
+                approvalBar(approval, full: model.pendingApprovalFull ?? approval)
+            }
             HStack(spacing: 8) {
                 // Panic is the one reached for under pressure. Its colour is
                 // drawn, not tinted: macOS greys a prominent button out
@@ -338,14 +343,15 @@ struct AssistantView: View {
 
     /// Claude wants to use a tool: shown in the dock, whose buttons take the
     /// first click (the answers list's do not), filled rather than tinted.
-    private func approvalBar(_ text: String) -> some View {
+    private func approvalBar(_ text: String, full: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(text)
                 .font(.callout)
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help(text)
+                .help(full)
+                .accessibilityLabel(full)
             HStack(spacing: 8) {
                 Button { model.onApprove() } label: { Text("Approve") }
                     .buttonStyle(DockButtonStyle(fill: .accentColor, foreground: .white))

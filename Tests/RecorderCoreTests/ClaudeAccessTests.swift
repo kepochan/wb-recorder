@@ -112,9 +112,134 @@ struct ClaudeAccessTests {
         #expect(ToolDescription.approval(toolName: "mcp__whiteboard__list_workspaces", input: Data("not json".utf8))
                 == "Whiteboard: list workspaces")
         let long = ToolDescription.approval(toolName: "mcp__whiteboard__create_ticket",
-                                            input: json(["title": String(repeating: "x", count: 200)]))
+                                            input: json(["title": String(repeating: "x", count: 200) + "END"]))
         #expect(long.count == 80)
-        #expect(long.hasSuffix("…"))
+        #expect(long.contains("…"))
+        #expect(long.hasPrefix("Whiteboard: create ticket"))
+        #expect(long.hasSuffix("END"))
+    }
+
+    @Test func approvalPathsAreStandardizedAndCutInTheMiddle() {
+        let folder = URL(fileURLWithPath: "/Users/someone/code")
+        func json(_ o: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: o) }
+        // `..` cannot pass for a path in the folder.
+        #expect(ToolDescription.approval(toolName: "Read", input: json(["file_path": "/Users/someone/code/../secrets/key.pem"]),
+                                         codeFolder: folder) == "Read the code: /Users/someone/secrets/key.pem")
+        #expect(ToolDescription.approval(toolName: "Read", input: json(["file_path": "/Users/someone/code/./Sources//App.swift"]),
+                                         codeFolder: folder) == "Read the code: Sources/App.swift")
+        let deep = "/Users/someone/code/" + Array(repeating: "very-long-directory-name", count: 6).joined(separator: "/")
+            + "/Important.swift"
+        let input = json(["file_path": deep])
+        let short = ToolDescription.approval(toolName: "Read", input: input, codeFolder: folder)
+        #expect(short.count == 80)
+        #expect(short.hasPrefix("Read the code: very-long"))
+        #expect(short.hasSuffix("/Important.swift"))
+        #expect(short.contains("…"))
+        let full = ToolDescription.approval(toolName: "Read", input: input, codeFolder: folder, truncated: false)
+        #expect(full == "Read the code: " + String(deep.dropFirst("/Users/someone/code/".count)))
+        #expect(!full.contains("…"))
+    }
+
+    // MARK: - Confinement to the code folder
+
+    /// A temp tree: base/repo (with a file), base/repo2, base/outside, and
+    /// base/repo/escape -> base/outside.
+    private func codeTree() throws -> (base: URL, access: ClaudeAccess) {
+        let fm = FileManager.default
+        let base = try tempDir()
+        for name in ["repo/Sources", "repo2", "outside"] {
+            try fm.createDirectory(at: base.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        try Data("x".utf8).write(to: base.appendingPathComponent("repo/Sources/App.swift"))
+        try Data("secret".utf8).write(to: base.appendingPathComponent("outside/key.pem"))
+        try fm.createSymbolicLink(at: base.appendingPathComponent("repo/escape"),
+                                  withDestinationURL: base.appendingPathComponent("outside"))
+        return (base, ClaudeAccess(codeFolder: base.appendingPathComponent("repo")))
+    }
+
+    @Test func pathsInsideTheCodeFolderAreInside() throws {
+        let (base, access) = try codeTree()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let repo = base.appendingPathComponent("repo").path
+        #expect(access.isInsideCodeFolder(repo))
+        #expect(access.isInsideCodeFolder(repo + "/"))
+        #expect(access.isInsideCodeFolder(repo + "/Sources/App.swift"))
+        #expect(access.isInsideCodeFolder(repo + "/./Sources/../Sources/App.swift"))
+        // Not created yet: still inside.
+        #expect(access.isInsideCodeFolder(repo + "/Sources/New.swift"))
+        // Through /private: the temp folder's own symlink resolves on both sides.
+        let resolvedRepo = try #require(ClaudeAccess.resolved(repo))
+        #expect(access.isInsideCodeFolder(resolvedRepo + "/Sources/App.swift"))
+    }
+
+    @Test func dotDotEscapesAreOutside() throws {
+        let (base, access) = try codeTree()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let repo = base.appendingPathComponent("repo").path
+        #expect(!access.isInsideCodeFolder(repo + "/../outside/key.pem"))
+        #expect(!access.isInsideCodeFolder(repo + "/Sources/../../outside/key.pem"))
+        #expect(!access.isInsideCodeFolder(repo + "/missing/../../outside"))
+    }
+
+    @Test func symlinkEscapesAreOutside() throws {
+        let (base, access) = try codeTree()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let repo = base.appendingPathComponent("repo").path
+        #expect(!access.isInsideCodeFolder(repo + "/escape"))
+        #expect(!access.isInsideCodeFolder(repo + "/escape/key.pem"))
+        #expect(!access.isInsideCodeFolder(repo + "/escape/not-there.txt"))
+        // `..` after a symlink climbs from the link's target, as the system does.
+        #expect(!access.isInsideCodeFolder(repo + "/escape/../outside/key.pem"))
+    }
+
+    @Test func aSiblingWithTheSamePrefixIsOutside() throws {
+        let (base, access) = try codeTree()
+        defer { try? FileManager.default.removeItem(at: base) }
+        #expect(!access.isInsideCodeFolder(base.appendingPathComponent("repo2").path))
+        #expect(!access.isInsideCodeFolder(base.appendingPathComponent("repo2/file").path))
+        let plain = ClaudeAccess(codeFolder: URL(fileURLWithPath: "/x/repo"))
+        #expect(plain.isInsideCodeFolder("/x/repo/a.swift"))
+        #expect(!plain.isInsideCodeFolder("/x/repo2/a.swift"))
+        #expect(!plain.isInsideCodeFolder("/x/repo2"))
+    }
+
+    @Test func relativePathsAndNoFolderAreOutside() {
+        let access = ClaudeAccess(codeFolder: URL(fileURLWithPath: "/x/repo"))
+        #expect(!access.isInsideCodeFolder("Sources/App.swift"))
+        #expect(!access.isInsideCodeFolder("./a.swift"))
+        #expect(!access.isInsideCodeFolder("~/x/repo/a.swift"))
+        #expect(!access.isInsideCodeFolder(""))
+        #expect(!ClaudeAccess(whiteboard: true).isInsideCodeFolder("/x/repo/a.swift"))
+    }
+
+    @Test func codeToolsOutsideTheFolderAreRefusedOutright() throws {
+        let (base, access) = try codeTree()
+        defer { try? FileManager.default.removeItem(at: base) }
+        func json(_ o: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: o) }
+        let repo = base.appendingPathComponent("repo").path
+        let outside = base.appendingPathComponent("outside").path
+        // Inside: goes to the user.
+        #expect(!access.refusesOutright(toolName: "Read", input: json(["file_path": repo + "/Sources/App.swift"])))
+        #expect(!access.refusesOutright(toolName: "Grep", input: json(["pattern": "func ../x", "path": repo])))
+        #expect(!access.refusesOutright(toolName: "Glob", input: json(["pattern": "**/*.swift", "path": repo])))
+        #expect(!access.refusesOutright(toolName: "Glob", input: json(["pattern": repo + "/**/*.swift", "path": repo])))
+        // Outside, escaping, or no absolute target: refused.
+        #expect(access.refusesOutright(toolName: "Read", input: json(["file_path": outside + "/key.pem"])))
+        #expect(access.refusesOutright(toolName: "Read", input: json(["file_path": repo + "/escape/key.pem"])))
+        #expect(access.refusesOutright(toolName: "Read", input: json(["path": repo + "/Sources/App.swift"])))
+        #expect(access.refusesOutright(toolName: "Read", input: json(["file_path": "Sources/App.swift"])))
+        #expect(access.refusesOutright(toolName: "Grep", input: json(["pattern": "x"])))
+        #expect(access.refusesOutright(toolName: "Grep", input: json(["pattern": "x", "path": outside])))
+        #expect(access.refusesOutright(toolName: "Grep", input: json(["pattern": "x", "path": repo, "glob": "../outside/*"])))
+        #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": "*.pem"])))
+        #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": "../outside/*", "path": repo])))
+        #expect(access.refusesOutright(toolName: "Glob", input: json(["pattern": outside + "/*", "path": repo])))
+        #expect(access.refusesOutright(toolName: "Read", input: Data("not json".utf8)))
+        // No code access at all: a code tool is refused.
+        #expect(ClaudeAccess(whiteboard: true).refusesOutright(toolName: "Read",
+                                                               input: json(["file_path": repo + "/Sources/App.swift"])))
+        // Whiteboard tools go to the user.
+        #expect(!access.refusesOutright(toolName: "mcp__whiteboard__read_ticket", input: json(["id": "1"])))
     }
 
     @Test func activityLinesSayWhatClaudeIsDoing() {

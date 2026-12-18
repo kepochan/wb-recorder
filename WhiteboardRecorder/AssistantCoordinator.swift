@@ -45,6 +45,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let transcriptCursor: Int
         /// This request carried the earlier exchanges (re-armed if it fails).
         let carriedReplay: Bool
+        /// A Panic uses no tools: its requests are denied without asking, so
+        /// the one sentence never waits behind an approval.
+        let isPanic: Bool
         var task: Task<Void, Never>?
         /// Approve holds for the rest of the answer.
         var approved = false
@@ -53,10 +56,11 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         var toolActivity: String?
         var stopRequested = false
 
-        init(entry: UUID, transcriptCursor: Int, carriedReplay: Bool) {
+        init(entry: UUID, transcriptCursor: Int, carriedReplay: Bool, isPanic: Bool) {
             self.entry = entry
             self.transcriptCursor = transcriptCursor
             self.carriedReplay = carriedReplay
+            self.isPanic = isPanic
         }
     }
 
@@ -514,8 +518,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func send(_ action: AssistantAction, label: String, live: Live) {
         let cursor = live.session.transcriptCursor
         var request = AssistantPrompts.request(action, newTranscript: live.session.takeNewTranscript())
-        // After an access change, claude starts with nothing but the
-        // transcript: give it back what it already answered.
+        // After a restart (access change, stalled turn), claude starts with
+        // nothing but the transcript: give it back what it already answered.
         let carriedReplay = live.replayExchanges
         if carriedReplay {
             live.replayExchanges = false
@@ -527,7 +531,10 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let entry = AssistantViewModel.Answer(time: Date(), action: label, text: "", isNote: false, spoken: spoken)
         model.answers.append(entry)
         exchanges.begin(id: entry.id, time: entry.time, action: label, spoken: spoken)
-        let answer = AnswerInFlight(entry: entry.id, transcriptCursor: cursor, carriedReplay: carriedReplay)
+        var isPanic = false
+        if case .panic = action { isPanic = true }
+        let answer = AnswerInFlight(entry: entry.id, transcriptCursor: cursor, carriedReplay: carriedReplay,
+                                    isPanic: isPanic)
         live.answer = answer
         let stream = LLMIdleTimeout.guarding(live.llm.send(request), idle: Self.answerIdleTimeout)
         // Inherits the main actor: the stream yields on a background thread,
@@ -629,8 +636,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// A stalled claude turn never sends its `result`, and the session
     /// refuses every later request until it does: end that process and start
     /// a fresh one. It remembers nothing, so the next request carries the
-    /// whole transcript again. Buttons wait for it ("Starting Claude…").
-    /// Also how an access change takes effect (`applyAccess`).
+    /// whole transcript again, and the earlier exchanges. Buttons wait for it
+    /// ("Starting Claude…"). Also how an access change takes effect (`applyAccess`).
     private func restartClaude(_ live: Live) {
         live.llm.stop()
         live.llmReady = false
@@ -639,6 +646,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         wireTools(session, live: live)
         live.llm = session
         live.session.rewindTranscript(to: 0)
+        // A flag, not a queue: set twice, it is still sent once.
+        live.replayExchanges = true
         // Before the first start (speech model still loading), `launch`
         // starts whichever client is there then.
         if live.llmStarted { startLLM(live) }
@@ -705,7 +714,6 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         guard next != live.access else { return }
         live.access = next
         restartClaude(live)
-        live.replayExchanges = true
     }
 
     /// Reads ~/.claude.json off the main thread (it can be large).
@@ -740,6 +748,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
     private func toolRequested(_ request: ToolRequest, session: ClaudeCodeSession, live: Live) {
         guard self.live === live, live.llm === session, let answer = live.answer, !answer.stopRequested else {
+            session.respond(to: request.id, allow: false)
+            return
+        }
+        // Outside the code folder, or during a Panic: denied without asking,
+        // and the answer's approval is not spent on it.
+        if answer.isPanic || live.access.refusesOutright(toolName: request.toolName, input: request.input) {
             session.respond(to: request.id, allow: false)
             return
         }
@@ -808,8 +822,13 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         let answer = live.answer
         model.canStop = answer.map { !$0.stopRequested } ?? false
-        model.pendingApproval = answer?.queue.first.map {
+        let shown = answer?.queue.first
+        model.pendingApproval = shown.map {
             ToolDescription.approval(toolName: $0.toolName, input: $0.input, codeFolder: live.access.codeFolder)
+        }
+        model.pendingApprovalFull = shown.map {
+            ToolDescription.approval(toolName: $0.toolName, input: $0.input, codeFolder: live.access.codeFolder,
+                                     truncated: false)
         }
         model.toolActivity = answer?.toolActivity
         refreshAccess()
@@ -885,6 +904,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func clearAnswerControls() {
         model.canStop = false
         model.pendingApproval = nil
+        model.pendingApprovalFull = nil
         model.toolActivity = nil
     }
 

@@ -12,6 +12,56 @@ public struct ClaudeAccess: Equatable, Sendable {
 
     public static let none = ClaudeAccess()
     public var isEmpty: Bool { codeFolder == nil && !whiteboard }
+
+    static let codeTools: Set<String> = ["Read", "Grep", "Glob"]
+
+    /// True when a tool request must be denied without asking the user: a
+    /// Read, Grep or Glob that reaches outside the code folder (or names no
+    /// absolute target: Claude's working folder is empty, so a missing or
+    /// relative path finds nothing useful there). Other tools go to approval.
+    public func refusesOutright(toolName: String, input: Data) -> Bool {
+        guard Self.codeTools.contains(toolName) else { return false }
+        let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
+        let target = object[toolName == "Read" ? "file_path" : "path"] as? String
+        guard let target, isInsideCodeFolder(target) else { return true }
+        // A glob filter could climb out of the folder or name another one.
+        for key in ["pattern", "glob"] where !(toolName == "Grep" && key == "pattern") {
+            guard let filter = object[key] as? String else { continue }
+            if filter.split(separator: "/").contains("..") { return true }
+            if filter.hasPrefix("/") || filter.hasPrefix("~"), !isInsideCodeFolder(filter) { return true }
+        }
+        return false
+    }
+
+    /// True when `path` (absolute) is the code folder or lies inside it,
+    /// symlinks resolved on both sides. Relative paths and paths whose
+    /// missing tail still climbs with `..` are never inside.
+    public func isInsideCodeFolder(_ path: String) -> Bool {
+        guard let codeFolder, let folder = Self.resolved(codeFolder.path),
+              let target = Self.resolved(path) else { return false }
+        let base = folder.hasSuffix("/") ? folder : folder + "/"
+        return target == folder || target.hasPrefix(base)
+    }
+
+    /// `path` as the system would open it: the longest existing prefix goes
+    /// through realpath (symlinks and `..` resolved in that order), the
+    /// missing rest is appended. nil for a relative path, or a missing tail
+    /// with `..` (it could climb through a symlink not created yet).
+    static func resolved(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
+        for count in stride(from: parts.count, through: 0, by: -1) {
+            let head = "/" + parts.prefix(count).joined(separator: "/")
+            guard let real = realpath(head, nil) else { continue }
+            defer { free(real) }
+            let tail = parts.dropFirst(count).filter { $0 != "." }
+            if tail.contains("..") { return nil }
+            let base = String(cString: real)
+            if tail.isEmpty { return base }
+            return (base.hasSuffix("/") ? base : base + "/") + tail.joined(separator: "/")
+        }
+        return nil
+    }
 }
 
 /// The user's own Whiteboard MCP server, copied as is from `~/.claude.json`.
@@ -78,12 +128,15 @@ public enum ToolDescription {
     static let maxLength = 80
 
     /// e.g. "Read the code: Sources/App.swift", "Whiteboard: update ticket — Fix login".
-    public static func approval(toolName: String, input: Data, codeFolder: URL? = nil) -> String {
+    /// Paths are standardized; a long line is cut in the middle so the file
+    /// name stays visible. `truncated: false` gives the whole line (help text).
+    public static func approval(toolName: String, input: Data, codeFolder: URL? = nil,
+                                truncated: Bool = true) -> String {
         let object = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
         let detail = detailFields.lazy
             .compactMap { (object[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
-            .map { relative($0, to: codeFolder) }
+            .map { relative(standardized($0), to: codeFolder) }
         let line: String
         switch toolName {
         case "Read": line = "Read the code" + (detail.map { ": \($0)" } ?? "")
@@ -94,7 +147,15 @@ public enum ToolDescription {
             line = (isWhiteboard(toolName) ? "Whiteboard: \(name)" : name) + (detail.map { " — \($0)" } ?? "")
         }
         let flat = line.replacingOccurrences(of: "\n", with: " ")
-        return flat.count <= maxLength ? flat : String(flat.prefix(maxLength - 1)) + "…"
+        guard truncated, flat.count > maxLength else { return flat }
+        let head = (maxLength - 1) * 2 / 5
+        let tail = maxLength - 1 - head
+        return String(flat.prefix(head)) + "…" + String(flat.suffix(tail))
+    }
+
+    /// An absolute path without `.`, `..` or doubled slashes; anything else as is.
+    static func standardized(_ value: String) -> String {
+        value.hasPrefix("/") ? URL(fileURLWithPath: value).standardizedFileURL.path : value
     }
 
     /// The status line while Claude uses the tool.
