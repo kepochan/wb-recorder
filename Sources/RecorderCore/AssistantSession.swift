@@ -43,6 +43,11 @@ public final class AssistantSession {
     /// The model emits words about 1.2 s after they are spoken; reading the
     /// span a little later than that catches the last words before the tap.
     public static let promptWait: TimeInterval = 1.5
+    /// When the span is still empty after `promptWait`, the transcription is
+    /// running behind: look again this often, up to `promptMaxWait` in all,
+    /// before saying nothing was heard.
+    public static let promptRetry: TimeInterval = 0.5
+    public static let promptMaxWait: TimeInterval = 6
     public static let nothingToAnalyze = "Nothing to analyze yet"
     /// What Analyze looks back over, around the others' last passage or on its own.
     public static let analyzeWindow: TimeInterval = 180
@@ -54,6 +59,8 @@ public final class AssistantSession {
     private let now: () -> TimeInterval
     /// UTF-16 offset into `transcript.rendered()` of what has been sent.
     private var cursor = 0
+    /// How long the current prompt has been waited for since the second tap.
+    private var promptWaited: TimeInterval = 0
 
     /// `now`: seconds since the capture started, same clock as the taps.
     public init(transcript: MeetingTranscript, now: @escaping () -> TimeInterval) {
@@ -90,11 +97,16 @@ public final class AssistantSession {
 
         case let (.promptOpen(since), .promptTapped(at)):
             state = .waitingForPrompt(from: since, to: at)
+            promptWaited = Self.promptWait
             return [.setPromptRecording(false), .waitThenSend(seconds: Self.promptWait)]
 
         case let (.waitingForPrompt(from, to), .promptWaitElapsed):
             let spoken = transcript.text(from: from, to: to)
             guard !spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if promptWaited + Self.promptRetry <= Self.promptMaxWait + 0.001 {
+                    promptWaited += Self.promptRetry
+                    return [.waitThenSend(seconds: Self.promptRetry)]
+                }
                 state = .idle
                 return [.showMessage(Self.nothingHeard)]
             }

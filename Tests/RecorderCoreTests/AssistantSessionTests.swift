@@ -120,8 +120,37 @@ import Testing
         let session = AssistantSession(transcript: transcript(), now: { 0 })
         _ = session.handle(.promptTapped(at: 1))
         _ = session.handle(.promptTapped(at: 2))
+        // It keeps looking for 6 s in all (1.5 s, then every 0.5 s) before giving up.
+        for _ in 0..<9 {
+            #expect(session.handle(.promptWaitElapsed) == [.waitThenSend(seconds: 0.5)])
+            #expect(session.state == .waitingForPrompt(from: 1, to: 2))
+        }
         #expect(session.handle(.promptWaitElapsed) == [.showMessage("Nothing was heard between the two taps")])
         #expect(session.state == .idle)
+    }
+
+    @Test func wordsThatArriveLateStillMakeThePrompt() {
+        let words = transcript()
+        let session = AssistantSession(transcript: words, now: { 0 })
+        _ = session.handle(.promptTapped(at: 10))
+        _ = session.handle(.promptTapped(at: 13))
+        // The transcription runs behind: nothing yet when the first wait ends.
+        #expect(session.handle(.promptWaitElapsed) == [.waitThenSend(seconds: 0.5)])
+        words.append(TranscriptDelta(audioTime: 11, text: "what now"))
+        #expect(session.handle(.promptWaitElapsed) == [.send(.prompt(spoken: "[moi] what now"))])
+        #expect(session.state == .answering)
+    }
+
+    @Test func aNewPromptAfterAnEmptyOneWaitsAgainFromTheStart() {
+        let words = transcript()
+        let session = AssistantSession(transcript: words, now: { 0 })
+        _ = session.handle(.promptTapped(at: 1))
+        _ = session.handle(.promptTapped(at: 2))
+        for _ in 0..<10 { _ = session.handle(.promptWaitElapsed) }
+        #expect(session.state == .idle)
+        _ = session.handle(.promptTapped(at: 20))
+        _ = session.handle(.promptTapped(at: 21))
+        #expect(session.handle(.promptWaitElapsed) == [.waitThenSend(seconds: 0.5)])
     }
 
     @Test func eachRequestCarriesOnlyTheTranscriptSinceTheLastOne() {

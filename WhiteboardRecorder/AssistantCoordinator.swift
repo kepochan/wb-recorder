@@ -70,9 +70,11 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             self.transcript = transcript
             self.transcriber = transcriber
             self.llm = llm
-            self.session = AssistantSession(transcript: transcript) {
-                Date().timeIntervalSince(startedAt)
-            }
+            // Taps and "now" are dated on the audio the ring kept, the clock
+            // the transcript dates its words on: wall time drifts away from
+            // it whenever cycles are dropped, and a prompt's span then misses
+            // its own words.
+            self.session = AssistantSession(transcript: transcript) { ring.keptSeconds }
         }
 
         var elapsed: TimeInterval { Date().timeIntervalSince(startedAt) }
@@ -102,12 +104,19 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// every way out of the assistant.
     private let liveFile = LiveMeetingFile()
     private static let liveFileLog = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "live-file")
+    /// Prompt timing, to explain a "nothing heard": `log show --predicate 'category == "assistant"'`.
+    private static let log = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "assistant")
     private static let liveFileInterval: UInt64 = 2_000_000_000
 
     init(preferences: Preferences, capture: CoreAudioCapture) {
         self.preferences = preferences
         self.capture = capture
-        model.onPrompt = { [weak self] in self?.dispatch(.promptTapped(at: self?.live?.elapsed ?? 0), label: "Prompt") }
+        model.onPrompt = { [weak self] in
+            guard let self, let live = self.live else { return }
+            let at = live.ring.keptSeconds
+            Self.log.info("prompt tap at audio \(at, format: .fixed(precision: 2), privacy: .public)s, wall \(live.elapsed, format: .fixed(precision: 2), privacy: .public)s, transcript up to \(live.transcript.lastAudioTime, format: .fixed(precision: 2), privacy: .public)s, dropped \(live.ring.droppedFrames, privacy: .public) frames")
+            self.dispatch(.promptTapped(at: at), label: "Prompt")
+        }
         model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
         model.onAnalyze = { [weak self] in self?.dispatch(.analyzeTapped, label: "Analyze") }
         model.onTyped = { [weak self] text in
@@ -423,6 +432,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             case let .setPromptRecording(open):
                 model.promptOpen = open
             case let .showMessage(message):
+                if message == AssistantSession.nothingHeard {
+                    Self.log.notice("prompt: nothing heard; transcript up to \(live.transcript.lastAudioTime, format: .fixed(precision: 2), privacy: .public)s, ring at \(live.ring.keptSeconds, format: .fixed(precision: 2), privacy: .public)s")
+                }
                 model.answers.append(.init(time: Date(), action: label, text: message, isNote: true))
             case let .waitThenSend(seconds):
                 live.tasks.append(Task { [weak self, weak live] in

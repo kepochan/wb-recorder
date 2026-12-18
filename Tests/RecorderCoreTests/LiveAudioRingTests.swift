@@ -78,4 +78,19 @@ private func write(_ samples: [Float], to ring: LiveAudioRing,
         #expect(samples.isEmpty)
         #expect(levels.isEmpty)
     }
+
+    /// The transcript dates words by the audio fed to the worker, which never
+    /// includes dropped cycles; taps must be dated on that same clock.
+    @Test func keptSecondsCountsOnlyTheAudioThatWasKept() {
+        let ring = LiveAudioRing(capacityFrames: 1000, sampleRate: 100)
+        #expect(ring.keptSeconds == 0)
+        #expect(write(ramp(from: 0, count: 600), to: ring))
+        #expect(!write(ramp(from: 600, count: 600), to: ring))   // no room: dropped
+        #expect(ring.keptSeconds == 6)
+        var samples: [Float] = []
+        var levels: [SourceLevel] = []
+        _ = ring.read(into: &samples, levels: &levels)
+        #expect(write(ramp(from: 1200, count: 300), to: ring))
+        #expect(ring.keptSeconds == 9)
+    }
 }

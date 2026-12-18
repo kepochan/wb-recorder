@@ -96,6 +96,16 @@ public final class LiveAudioRing {
         return sharedDroppedFrames
     }
 
+    /// Seconds of audio the ring has kept since it was created, dropped cycles
+    /// excluded: the clock the transcript dates its words on (it counts what
+    /// the worker was fed). Read from the main thread on a tap; the lock is
+    /// held for an instant, so at worst one IO cycle is dropped and counted.
+    public var keptSeconds: Double {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        return Double(framesWritten) / sampleRate
+    }
+
     /// Called from the IO thread. Copies one cycle in, or drops it whole and
     /// returns false: it never allocates and never waits on the lock.
     @discardableResult
