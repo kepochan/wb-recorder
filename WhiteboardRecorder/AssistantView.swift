@@ -182,12 +182,12 @@ struct AssistantView: View {
                     .padding(.top, 2)
                 }
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
             accessMenu
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .accessibilityElement(children: .combine)
     }
 
     private func chip(_ text: String, systemImage: String) -> some View {
@@ -345,6 +345,7 @@ struct AssistantView: View {
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .help(text)
             HStack(spacing: 8) {
                 Button { model.onApprove() } label: { Text("Approve") }
                     .buttonStyle(DockButtonStyle(fill: .accentColor, foreground: .white))
