@@ -11,10 +11,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     init(preferences: Preferences, keychain: KeychainStore) {
         let model = PreferencesModel(preferences: preferences, keychain: keychain)
         self.model = model
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
-                              styleMask: [.titled, .closable],
-                              backing: .buffered,
-                              defer: false)
+        let window = PreferencesPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
+                                      styleMask: [.titled, .closable, .nonactivatingPanel],
+                                      backing: .buffered,
+                                      defer: false)
         window.title = "Whiteboard Recorder — Preferences"
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -49,20 +49,15 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
         if window?.isVisible != true {
             model.reload()
         }
-        // A menu bar app (LSUIElement, accessory policy) is not allowed to
-        // make itself active on recent macOS: the window came up with grey
-        // traffic lights, not key, and the form only scrolled after a first
-        // click. A regular app may activate, so the app is one while
-        // Preferences is open (its icon shows in the Dock), and goes back to
-        // the menu bar when the window closes.
-        NSApp.setActivationPolicy(.regular)
+        // A menu bar app may not make itself active on recent macOS (asking
+        // for it, even as a regular app, is refused while another app is in
+        // front), so the window used to come up inactive and only scrolled
+        // after a first click. A non-activating panel can become the key
+        // window without the app being activated: scroll wheel and keyboard
+        // work straight away, like Spotlight.
         showWindow(nil)
-        DispatchQueue.main.async { [weak self] in
-            guard let window = self?.window else { return }
-            NSApp.activate()
-            window.makeKeyAndOrderFront(nil)
-            window.makeFirstResponder(window.contentView)
-        }
+        window?.makeKeyAndOrderFront(nil)
+        if let window { window.makeFirstResponder(window.contentView) }
     }
 
     /// Install/Update rewrites the worker and its Python environment: not
@@ -80,9 +75,25 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
         let callback = onClose
         onClose = nil
         callback?()
     }
+}
+
+/// Key without activating the app (see `show`). A panel normally hides when
+/// the app deactivates and only takes key focus "if needed": neither suits a
+/// settings window.
+private final class PreferencesPanel: NSPanel {
+    override init(contentRect: NSRect, styleMask: NSWindow.StyleMask,
+                  backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = false
+        isFloatingPanel = false
+        level = .normal
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
