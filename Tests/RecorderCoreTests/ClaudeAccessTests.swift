@@ -97,7 +97,7 @@ struct ClaudeAccessTests {
         #expect(WhiteboardMCP.defaultConfigURL.lastPathComponent == "mcp.json")
         #expect(ClaudeLaunch.emptyWorkingDirectory.lastPathComponent == "claude-cwd")
         #expect(WhiteboardMCP.defaultConfigURL.deletingLastPathComponent()
-                == LiveMeetingFile.defaultURL.deletingLastPathComponent())
+                == LiveMeetingFile.liveFolder)
     }
     @Test func approvalLinesNameTheToolAndItsTarget() {
         let folder = URL(fileURLWithPath: "/Users/someone/code")

@@ -1,12 +1,13 @@
 import Foundation
 
-/// The running meeting as a local Markdown file (live transcript + the assistant's
-/// exchanges), for a Claude Code skill to read while the recording goes on.
+/// One of the running meeting's local Markdown files, for a Claude Code skill to
+/// read while the recording goes on: the live transcript (`transcriptURL`, whose
+/// lines only grow, so a reader can resume at the last line it saw) and the
+/// assistant's exchanges (`assistantURL`), kept apart so a reader of the
+/// transcript does not re-read the answers.
 public final class LiveMeetingFile: @unchecked Sendable {
-    public static var defaultURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("WhiteboardRecorder/Live/meeting.md")
-    }
+    public static var transcriptURL: URL { liveFolder.appendingPathComponent("transcript.md") }
+    public static var assistantURL: URL { liveFolder.appendingPathComponent("assistant.md") }
 
     /// Creates `folder` as owner-only (0700) and out of backups; fine if it exists.
     static func preparePrivateFolder(_ folder: URL) throws {
@@ -23,30 +24,41 @@ public final class LiveMeetingFile: @unchecked Sendable {
     }
 
     /// The app's Live folder, home of the meeting file, the MCP config and the empty cwd.
-    static var liveFolder: URL { defaultURL.deletingLastPathComponent() }
+    static var liveFolder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("WhiteboardRecorder/Live", isDirectory: true)
+    }
 
     private let url: URL
     private let lock = NSLock()
     private var lastWritten: String?
 
-    public init(url: URL = LiveMeetingFile.defaultURL) {
+    public init(url: URL = LiveMeetingFile.transcriptURL) {
         self.url = url
     }
 
-    public static func markdown(startedAt: Date, updatedAt: Date, transcript: String,
-                                exchanges: [AssistantExchange], timeZone: TimeZone = .current) -> String {
+    /// The header, then one passage per line. Only line 3 ("updated") changes
+    /// in place; earlier passages keep their line numbers as the meeting grows.
+    public static func transcriptMarkdown(startedAt: Date, updatedAt: Date, transcript: String,
+                                          timeZone: TimeZone = .current) -> String {
         let start = AssistantNote.formatter("d MMM yyyy HH:mm", timeZone).string(from: startedAt)
         let updated = AssistantNote.formatter("HH:mm:ss", timeZone).string(from: updatedAt)
         var out = "# Meeting in progress\n\nStarted \(start) · updated \(updated)\n\n## Transcript\n\n"
         out += transcript.isEmpty ? "(nothing transcribed yet)" : transcript
-        out += "\n"
-        if !exchanges.isEmpty {
-            out += "\n## Assistant\n"
-            let clock = AssistantNote.formatter("HH:mm", timeZone)
-            for e in exchanges { out += "\n" + AssistantNote.exchangeMarkdown(e, heading: "###", clock: clock) }
-        }
+        return out + "\n"
+    }
+
+    public static func assistantMarkdown(exchanges: [AssistantExchange], timeZone: TimeZone = .current) -> String {
+        var out = "# Assistant in this meeting\n"
+        if exchanges.isEmpty { return out + "\n(no request yet)\n" }
+        let clock = AssistantNote.formatter("HH:mm", timeZone)
+        for e in exchanges { out += "\n" + AssistantNote.exchangeMarkdown(e, heading: "###", clock: clock) }
         return out
     }
+
+    /// Temp files are named after their target, so two writers sharing the
+    /// folder never delete each other's.
+    private var tempPrefix: String { "." + url.deletingPathExtension().lastPathComponent + "-" }
 
     /// Writes `content` unless it is what was written last.
     public func update(_ content: String) throws {
@@ -55,7 +67,7 @@ public final class LiveMeetingFile: @unchecked Sendable {
         let folder = url.deletingLastPathComponent()
         let fm = FileManager.default
         try Self.preparePrivateFolder(folder)
-        let temp = folder.appendingPathComponent(".meeting-\(UUID().uuidString).tmp")
+        let temp = folder.appendingPathComponent(tempPrefix + "\(UUID().uuidString).tmp")
         do {
             try Data(content.utf8).write(to: temp)
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
@@ -85,7 +97,7 @@ public final class LiveMeetingFile: @unchecked Sendable {
         // A crash between writing the temp file and moving it leaves one behind.
         let folder = url.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        for name in names where name.hasPrefix(".meeting-") && name.hasSuffix(".tmp") {
+        for name in names where name.hasPrefix(tempPrefix) && name.hasSuffix(".tmp") {
             try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
     }

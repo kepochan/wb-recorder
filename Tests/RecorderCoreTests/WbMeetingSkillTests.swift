@@ -10,7 +10,8 @@ struct WbMeetingSkillTests {
         return url
     }
 
-    private let liveFile = URL(fileURLWithPath: "/Users/someone/Library/Application Support/WhiteboardRecorder/Live/meeting.md")
+    private let transcriptFile = URL(fileURLWithPath: "/Users/someone/Library/Application Support/WhiteboardRecorder/Live/transcript.md")
+    private let assistantFile = URL(fileURLWithPath: "/Users/someone/Library/Application Support/WhiteboardRecorder/Live/assistant.md")
 
     private func skillURL(_ home: URL) -> URL {
         home.appendingPathComponent(".claude/skills/wb-meeting/SKILL.md")
@@ -18,11 +19,16 @@ struct WbMeetingSkillTests {
 
     @Test func contentHasFrontmatterAndThePath() {
         let home = NSHomeDirectory()
-        let live = URL(fileURLWithPath: home + "/Library/Application Support/WhiteboardRecorder/Live/meeting.md")
-        let text = WbMeetingSkill.content(liveFile: live)
+        let live = URL(fileURLWithPath: home + "/Library/Application Support/WhiteboardRecorder/Live/transcript.md")
+        let answers = URL(fileURLWithPath: home + "/Library/Application Support/WhiteboardRecorder/Live/assistant.md")
+        let text = WbMeetingSkill.content(transcriptFile: live, assistantFile: answers)
         #expect(text.hasPrefix("---\nname: wb-meeting\n"))
         #expect(text.contains("\ndescription: "))
-        #expect(text.contains("\nallowed-tools: Read(~/Library/Application Support/WhiteboardRecorder/Live/meeting.md)\n"))
+        #expect(text.contains("\nallowed-tools: Read(~/Library/Application Support/WhiteboardRecorder/Live/*.md)\n"))
+        #expect(text.contains(answers.path))
+        #expect(text.contains("offset"))
+        #expect(text.contains("last line number"))
+        #expect(text.contains("read it whole"))
         #expect(text.contains("\nargument-hint: [question]\n"))
         #expect(text.contains(live.path))
         #expect(text.contains("meeting transcript"))
@@ -44,9 +50,9 @@ struct WbMeetingSkillTests {
     @Test func installThenStateIsCurrent() throws {
         let home = try makeHome()
         defer { try? FileManager.default.removeItem(at: home) }
-        #expect(WbMeetingSkill.state(home: home, liveFile: liveFile) == .notInstalled)
-        try WbMeetingSkill.install(home: home, liveFile: liveFile)
-        #expect(WbMeetingSkill.state(home: home, liveFile: liveFile) == .current)
+        #expect(WbMeetingSkill.state(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile) == .notInstalled)
+        try WbMeetingSkill.install(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile)
+        #expect(WbMeetingSkill.state(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile) == .current)
         #expect(FileManager.default.fileExists(atPath: skillURL(home).path))
     }
 
@@ -56,9 +62,9 @@ struct WbMeetingSkillTests {
         let url = skillURL(home)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "old".write(to: url, atomically: true, encoding: .utf8)
-        #expect(WbMeetingSkill.state(home: home, liveFile: liveFile) == .outdated)
-        try WbMeetingSkill.install(home: home, liveFile: liveFile)
-        #expect(WbMeetingSkill.state(home: home, liveFile: liveFile) == .current)
+        #expect(WbMeetingSkill.state(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile) == .outdated)
+        try WbMeetingSkill.install(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile)
+        #expect(WbMeetingSkill.state(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile) == .current)
     }
 
     @Test func removeDeletesOnlyItsFolder() throws {
@@ -68,10 +74,10 @@ struct WbMeetingSkillTests {
         let other = home.appendingPathComponent(".claude/skills/other/SKILL.md")
         try FileManager.default.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "x".write(to: other, atomically: true, encoding: .utf8)
-        try WbMeetingSkill.install(home: home, liveFile: liveFile)
+        try WbMeetingSkill.install(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile)
         try WbMeetingSkill.remove(home: home)
         #expect(!FileManager.default.fileExists(atPath: skillURL(home).deletingLastPathComponent().path))
         #expect(FileManager.default.fileExists(atPath: other.path))
-        #expect(WbMeetingSkill.state(home: home, liveFile: liveFile) == .notInstalled)
+        #expect(WbMeetingSkill.state(home: home, transcriptFile: transcriptFile, assistantFile: assistantFile) == .notInstalled)
     }
 }
