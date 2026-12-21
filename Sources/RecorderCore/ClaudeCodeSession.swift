@@ -21,8 +21,8 @@ public struct ToolRequest: Equatable, Sendable {
 /// A request whose consumer cancelled still runs to its `result` line, and
 /// `send` is rejected until then.
 ///
-/// Control protocol (`--permission-prompt-tool stdio`, only when an access
-/// is on): `start` sends `initialize`; each `can_use_tool` request goes to
+/// Control protocol (`--permission-prompt-tool stdio`, whenever an access
+/// is on, which the app's web access makes always for a meeting): `start` sends `initialize`; each `can_use_tool` request goes to
 /// `onToolRequest` and waits for `respond(to:allow:)`; `interrupt()` stops
 /// the turn, which then ends with `LLMError.interrupted`. Every line to the
 /// child goes through `writeLock`, so a control line never splits a user

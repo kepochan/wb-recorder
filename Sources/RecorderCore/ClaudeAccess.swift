@@ -32,8 +32,9 @@ public struct ClaudeAccess: Equatable, Sendable {
     /// relative path finds nothing useful there). Other tools go to approval.
     /// Allowed without asking the user: turning an access on is the consent.
     /// Code reads (Read, Grep, Glob) once Code is on — `refusesOutright`
-    /// still keeps them inside the folder — and Whiteboard reads once
-    /// Whiteboard is on. Whiteboard writes still go through Approve/Deny.
+    /// still keeps them inside the folder —, Whiteboard reads once
+    /// Whiteboard is on, and WebSearch/WebFetch whenever web is on (always,
+    /// for Claude on this Mac). Whiteboard writes still go through Approve/Deny.
     public func isAllowedWithoutAsking(toolName: String) -> Bool {
         if Self.codeTools.contains(toolName) { return codeFolder != nil }
         if Self.webTools.contains(toolName) { return web }

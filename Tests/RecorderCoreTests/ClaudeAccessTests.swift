@@ -38,18 +38,18 @@ struct ClaudeAccessTests {
         #expect(!args.contains("--mcp-config"))
     }
 
-    @Test func webAccessAddsTheWebToolsAndAsksTheHost() {
+    @Test func webAccessAddsTheWebToolsAndAsksTheHost() throws {
         let web = ClaudeAccess(web: true)
         #expect(!web.isEmpty)
         let args = ClaudeLaunch.arguments(system: "S", access: web, mcpConfig: nil)
-        let t = args.firstIndex(of: "--tools")
-        if let t { #expect(args[t + 1] == "WebSearch,WebFetch") }
+        let t = try #require(args.firstIndex(of: "--tools"))
+        #expect(args[t + 1] == "WebSearch,WebFetch")
         #expect(args.contains("--permission-prompts"))
         #expect(!args.contains("--mcp-config"))
         let both = ClaudeLaunch.arguments(system: "S", access: ClaudeAccess(codeFolder: URL(fileURLWithPath: "/c"), web: true),
                                           mcpConfig: nil)
-        let b = both.firstIndex(of: "--tools")
-        if let b { #expect(both[b + 1] == "Read,Grep,Glob,WebSearch,WebFetch") }
+        let b = try #require(both.firstIndex(of: "--tools"))
+        #expect(both[b + 1] == "Read,Grep,Glob,WebSearch,WebFetch")
     }
 
     @Test func webToolsNeedNoApprovalOnlyWhenWebIsOn() {

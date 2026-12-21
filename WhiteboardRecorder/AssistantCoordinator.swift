@@ -804,7 +804,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             return
         }
         // Turning an access on is the consent for reading: no bar for code
-        // reads or Whiteboard reads. Whiteboard writes still ask.
+        // reads, Whiteboard reads or the web (always open to local Claude).
+        // Whiteboard writes still ask.
         if live.access.isAllowedWithoutAsking(toolName: request.toolName) {
             session.respond(to: request.id, allow: true)
             return
@@ -915,6 +916,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func refreshAccess() {
         model.canUseWakeWord = live?.wakeWord.isEnabled ?? false
         model.wakeWordOn = model.canUseWakeWord && (live?.wakeWordOn ?? false)
+        // The detector is built once per recording, from Preferences.
+        model.wakeWordUnavailableReason = live == nil ? "The assistant is not running"
+            : model.canUseWakeWord ? nil
+            : preferences.wakeWordVariants.isEmpty ? "Set a wake word in Preferences"
+            : "The new wake word takes effect at the next recording"
+        if let live { model.access = live.pendingAccess ?? live.access }
         guard let live else {
             model.canUseCode = false
             model.canUseWhiteboard = false

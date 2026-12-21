@@ -31,6 +31,7 @@ import SwiftUI
     /// The Wake word pill: on by default when Preferences has a wake word.
     @Published var wakeWordOn = false
     @Published var canUseWakeWord = false
+    @Published var wakeWordUnavailableReason: String?
     /// The folder Code would read, for the menu ("Code (repo)").
     @Published var codeFolderName: String?
     /// Why a toggle is off, as help text: the API backend's reason for both,
@@ -75,6 +76,7 @@ import SwiftUI
         canUseWhiteboard = false
         wakeWordOn = false
         canUseWakeWord = false
+        wakeWordUnavailableReason = nil
         codeFolderName = nil
         accessUnavailableReason = nil
         codeUnavailableReason = nil
@@ -205,9 +207,9 @@ struct AssistantView: View {
                            systemImage: "waveform",
                            isOn: model.wakeWordOn,
                            isEnabled: model.canUseWakeWord,
-                           help: !model.canUseWakeWord ? "Set a wake word in Preferences"
-                               : model.wakeWordOn ? "Saying the wake word wakes Claude. Click to turn off for this meeting."
-                                                  : "Let the wake word wake Claude in this meeting",
+                           help: model.wakeWordUnavailableReason
+                               ?? (model.wakeWordOn ? "Saying the wake word wakes Claude. Click to turn off for this meeting."
+                                                    : "Let the wake word wake Claude in this meeting"),
                            action: model.onToggleWakeWord)
             }
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
@@ -741,7 +743,7 @@ private struct CopyButton: NSViewRepresentable {
     }
 }
 
-/// An access the user turns on for this meeting. Off: an outline, quiet.
+/// A per-meeting switch on the status line (an access, or the wake word). Off: an outline, quiet.
 /// On: filled in blue, drawn rather than tinted so it keeps its colour while
 /// the window is not key (it rarely is, beside a video call).
 private struct AccessPill: View {
