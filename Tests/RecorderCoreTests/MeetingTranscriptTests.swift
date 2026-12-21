@@ -21,6 +21,13 @@ private final class Spans: @unchecked Sendable {
         #expect(abs(spans.calls[1].0 - 3.8) < 1e-9 && abs(spans.calls[1].1 - 4.8) < 1e-9)
     }
 
+    @Test func lastWordTimeIsShifted() {
+        let t = make { _, _ in .them }
+        #expect(t.lastWordTime == 0)
+        t.append(d(10, "hi"))
+        #expect(abs(t.lastWordTime - 8.8) < 1e-9)
+    }
+
     @Test func earlyDeltaIsClampedAtZero() {
         let spans = Spans()
         let t = make(spans) { _, _ in .me }

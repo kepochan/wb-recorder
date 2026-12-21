@@ -9,30 +9,6 @@ import Testing
         MeetingTranscript(delay: 0) { _, _ in speaker }
     }
 
-    @Test func promptNeedsTwoTapsAndWaitsOnePointFiveSeconds() {
-        let words = transcript()
-        let session = AssistantSession(transcript: words, now: { 0 })
-
-        #expect(session.handle(.promptTapped(at: 10)) == [.setPromptRecording(true)])
-        #expect(session.state == .promptOpen(since: 10))
-
-        words.append(TranscriptDelta(audioTime: 9, text: "before"))
-        words.append(TranscriptDelta(audioTime: 11, text: " what"))
-        words.append(TranscriptDelta(audioTime: 12, text: " now"))
-        #expect(session.handle(.promptTapped(at: 13)) == [.setPromptRecording(false), .waitThenSend(seconds: 1.5)])
-        #expect(!session.canRequest)
-
-        // Words spoken before the second tap but emitted during the wait count.
-        words.append(TranscriptDelta(audioTime: 12.8, text: " please"))
-        words.append(TranscriptDelta(audioTime: 14, text: " later"))
-        #expect(session.handle(.promptWaitElapsed) == [.send(.prompt(spoken: "[moi] what now please"))])
-        #expect(session.state == .answering)
-
-        #expect(session.handle(.answerFinished) == [])
-        #expect(session.state == .idle)
-        #expect(session.canRequest)
-    }
-
     @Test func typedPromptSendsWhenIdle() {
         let session = AssistantSession(transcript: transcript(), now: { 0 })
         #expect(session.handle(.typedPromptSubmitted("  what now?\n")) == [.send(.typed(text: "what now?"))])
@@ -51,31 +27,9 @@ import Testing
         #expect(session.handle(.typedPromptSubmitted("two")) == [])
         #expect(session.state == .answering)
         _ = session.handle(.answerFinished)
-        _ = session.handle(.promptTapped(at: 1))
+        _ = session.handle(.wakeTapped(at: 1))
         #expect(session.handle(.typedPromptSubmitted("three")) == [])
-        #expect(session.state == .promptOpen(since: 1))
-    }
-
-    @Test func stoppingWithAnOpenPromptSendsNothing() {
-        let words = transcript()
-        let session = AssistantSession(transcript: words, now: { 0 })
-        _ = session.handle(.promptTapped(at: 1))
-        words.append(TranscriptDelta(audioTime: 2, text: "hello"))
-
-        #expect(session.handle(.recordingStopped) == [.setPromptRecording(false)])
-        #expect(session.state == .stopped)
-        // Nothing afterwards can send, not even a wait that was already scheduled.
-        #expect(session.handle(.promptTapped(at: 3)) == [])
-        #expect(session.handle(.promptWaitElapsed) == [])
-        #expect(session.handle(.panicTapped) == [])
-    }
-
-    @Test func stoppingDuringThePromptWaitSendsNothing() {
-        let session = AssistantSession(transcript: transcript(), now: { 0 })
-        _ = session.handle(.promptTapped(at: 1))
-        _ = session.handle(.promptTapped(at: 2))
-        #expect(session.handle(.recordingStopped) == [])
-        #expect(session.handle(.promptWaitElapsed) == [])
+        #expect(session.state == .waitingForWake(tappedAt: 1, waited: 0))
     }
 
     @Test func aTapWhileAnsweringIsIgnored() {
@@ -85,10 +39,10 @@ import Testing
 
         #expect(session.handle(.panicTapped) == [.send(.panic(lastMinute: "[eux] We could open an office in Tokyo."))])
         #expect(!session.canRequest)
-        #expect(!session.canTapPrompt)
+        #expect(!session.canWake)
         #expect(session.handle(.panicTapped) == [])
         #expect(session.handle(.analyzeTapped) == [])
-        #expect(session.handle(.promptTapped(at: 31)) == [])
+        #expect(session.handle(.wakeTapped(at: 31)) == [])
         #expect(session.state == .answering)
 
         _ = session.handle(.answerFinished)
@@ -114,43 +68,6 @@ import Testing
 
         #expect(session.handle(.analyzeTapped) == [.showMessage("Nothing to analyze yet")])
         #expect(session.state == .idle)
-    }
-
-    @Test func aPromptWithNothingHeardSendsNothing() {
-        let session = AssistantSession(transcript: transcript(), now: { 0 })
-        _ = session.handle(.promptTapped(at: 1))
-        _ = session.handle(.promptTapped(at: 2))
-        // It keeps looking for 6 s in all (1.5 s, then every 0.5 s) before giving up.
-        for _ in 0..<9 {
-            #expect(session.handle(.promptWaitElapsed) == [.waitThenSend(seconds: 0.5)])
-            #expect(session.state == .waitingForPrompt(from: 1, to: 2))
-        }
-        #expect(session.handle(.promptWaitElapsed) == [.showMessage("Nothing was heard between the two taps")])
-        #expect(session.state == .idle)
-    }
-
-    @Test func wordsThatArriveLateStillMakeThePrompt() {
-        let words = transcript()
-        let session = AssistantSession(transcript: words, now: { 0 })
-        _ = session.handle(.promptTapped(at: 10))
-        _ = session.handle(.promptTapped(at: 13))
-        // The transcription runs behind: nothing yet when the first wait ends.
-        #expect(session.handle(.promptWaitElapsed) == [.waitThenSend(seconds: 0.5)])
-        words.append(TranscriptDelta(audioTime: 11, text: "what now"))
-        #expect(session.handle(.promptWaitElapsed) == [.send(.prompt(spoken: "[moi] what now"))])
-        #expect(session.state == .answering)
-    }
-
-    @Test func aNewPromptAfterAnEmptyOneWaitsAgainFromTheStart() {
-        let words = transcript()
-        let session = AssistantSession(transcript: words, now: { 0 })
-        _ = session.handle(.promptTapped(at: 1))
-        _ = session.handle(.promptTapped(at: 2))
-        for _ in 0..<10 { _ = session.handle(.promptWaitElapsed) }
-        #expect(session.state == .idle)
-        _ = session.handle(.promptTapped(at: 20))
-        _ = session.handle(.promptTapped(at: 21))
-        #expect(session.handle(.promptWaitElapsed) == [.waitThenSend(seconds: 0.5)])
     }
 
     @Test func eachRequestCarriesOnlyTheTranscriptSinceTheLastOne() {
@@ -205,5 +122,194 @@ import Testing
         #expect(session.handle(.helpTapped) == [.showMessage("Nothing to work with yet")])
         #expect(session.handle(.checkTapped) == [.showMessage("Nothing to work with yet")])
         #expect(session.state == .idle)
+    }
+}
+
+
+@Suite struct WakeSessionTests {
+    private final class Clock: @unchecked Sendable { var now: TimeInterval = 0 }
+
+    private func make(_ clock: Clock = Clock()) -> (AssistantSession, MeetingTranscript, Clock) {
+        let words = MeetingTranscript(delay: 0) { _, _ in .them }
+        return (AssistantSession(transcript: words, now: { clock.now }), words, clock)
+    }
+    private func word(_ words: MeetingTranscript, _ t: TimeInterval) {
+        words.append(TranscriptDelta(audioTime: t, text: " w\(Int(t * 10))"))
+    }
+    private func isWakeSend(_ effects: [AssistantSession.Effect]) -> Bool {
+        if case .send(.wake)? = effects.first, effects.count == 1 { return true }
+        return false
+    }
+    private let tick = [AssistantSession.Effect.waitThenSend(seconds: 0.25)]
+
+    @Test func wakeSendsOnceTranscriptCatchesUp() {
+        let (session, words, clock) = make()
+        word(words, 100); word(words, 118)
+        clock.now = 120
+        #expect(session.handle(.wakeTapped(at: 120)) == tick)
+        #expect(session.state == .waitingForWake(tappedAt: 120, waited: 0))
+        #expect(session.handle(.waitElapsed) == tick)
+
+        word(words, 120.3)
+        clock.now = 121
+        let expected = words.text(from: max(0, 121 - AssistantSession.analyzeWindow), to: 121)
+        #expect(expected.contains("w1203"))
+        #expect(session.handle(.waitElapsed) == [.send(.wake(recentExchange: expected))])
+        #expect(session.state == .answering)
+    }
+
+    @Test func wakeSendsAfterOneSecondWithoutNewWord() {
+        let (session, words, clock) = make()
+        word(words, 100)
+        clock.now = 120
+        _ = session.handle(.wakeTapped(at: 120))
+        for _ in 0..<3 { #expect(session.handle(.waitElapsed) == tick) }
+        let last = session.handle(.waitElapsed)
+        #expect(isWakeSend(last))
+        #expect(session.state == .answering)
+    }
+
+    @Test func wakeWithEmptyTranscriptSaysNothingToWorkWith() {
+        let (session, _, clock) = make()
+        clock.now = 5
+        _ = session.handle(.wakeTapped(at: 5))
+        for _ in 0..<3 { _ = session.handle(.waitElapsed) }
+        #expect(session.handle(.waitElapsed) == [.showMessage(AssistantSession.nothingToWorkWith)])
+        #expect(session.state == .idle)
+    }
+
+    @Test func wakeWordArmsAndFiresAfterQuiet() {
+        let (session, words, clock) = make()
+        clock.now = 30
+        word(words, 29)
+        #expect(session.handle(.wakeWordHeard) == tick)
+        #expect(session.state == .wakeArmed(armedAt: 30, lastWord: 29, quietSince: 30))
+        for _ in 0..<5 {
+            clock.now += 0.25
+            word(words, clock.now)
+            #expect(session.handle(.waitElapsed) == tick)
+        }
+        let quietSince = clock.now
+        var fired = false
+        for _ in 0..<10 {
+            clock.now += 0.25
+            let effects = session.handle(.waitElapsed)
+            if isWakeSend(effects) {
+                #expect(clock.now - quietSince >= 1.5)
+                #expect(clock.now - quietSince < 1.5 + 0.25)
+                fired = true
+                break
+            }
+            #expect(effects == tick)
+        }
+        #expect(fired)
+        #expect(session.state == .answering)
+    }
+
+    @Test func wakeWordFiresAtCapWhileTalking() {
+        let (session, words, clock) = make()
+        clock.now = 30
+        word(words, 29)
+        _ = session.handle(.wakeWordHeard)
+        var fired = false
+        for _ in 0..<80 {
+            clock.now += 0.25
+            word(words, clock.now)
+            let effects = session.handle(.waitElapsed)
+            if isWakeSend(effects) {
+                #expect(clock.now - 30 >= 15)
+                fired = true
+                break
+            }
+        }
+        #expect(fired)
+        #expect(clock.now - 30 < 15.25)
+    }
+
+    @Test func buttonWhileArmedSendsNow() {
+        let (session, words, clock) = make()
+        clock.now = 30
+        word(words, 29)
+        _ = session.handle(.wakeWordHeard)
+        clock.now = 31
+        let effects = session.handle(.wakeTapped(at: 31))
+        #expect(isWakeSend(effects))
+        #expect(session.state == .answering)
+    }
+
+    @Test func wakeWordIgnoredWhileBusy() {
+        let (session, words, clock) = make()
+        word(words, 1)
+        clock.now = 2
+        _ = session.handle(.helpTapped)
+        #expect(session.state == .answering)
+        #expect(session.handle(.wakeWordHeard) == [])
+        #expect(session.state == .answering)
+        _ = session.handle(.answerFinished)
+        clock.now = 100
+        _ = session.handle(.wakeTapped(at: 100))
+        let waiting = session.state
+        #expect(session.handle(.wakeWordHeard) == [])
+        #expect(session.state == waiting)
+    }
+
+    @Test func wakeWordIgnoredDuringCooldown() {
+        let (session, words, clock) = make()
+        word(words, 40)
+        clock.now = 45
+        _ = session.handle(.helpTapped)
+        clock.now = 50
+        _ = session.handle(.answerFinished)
+        clock.now = 59
+        #expect(session.handle(.wakeWordHeard) == [])
+        #expect(session.state == .idle)
+        clock.now = 51
+        #expect(session.handle(.wakeTapped(at: 51)) == tick)
+        #expect(session.state == .waitingForWake(tappedAt: 51, waited: 0))
+
+        let (s2, w2, c2) = make()
+        word(w2, 40)
+        c2.now = 45
+        _ = s2.handle(.helpTapped)
+        c2.now = 50
+        _ = s2.handle(.answerFinished)
+        c2.now = 60.1
+        #expect(s2.handle(.wakeWordHeard) == tick)
+    }
+
+    @Test func stopDuringWakeWaitSendsNothing() {
+        let (session, words, clock) = make()
+        word(words, 1)
+        clock.now = 2
+        _ = session.handle(.wakeTapped(at: 2))
+        #expect(session.handle(.recordingStopped) == [])
+        #expect(session.handle(.waitElapsed) == [])
+        #expect(session.state == .stopped)
+
+        let (s2, w2, c2) = make()
+        word(w2, 1)
+        c2.now = 2
+        _ = s2.handle(.wakeWordHeard)
+        #expect(s2.handle(.recordingStopped) == [])
+        #expect(s2.handle(.waitElapsed) == [])
+        #expect(s2.state == .stopped)
+    }
+
+    @Test func canWakeStates() {
+        let (session, words, clock) = make()
+        word(words, 1)
+        clock.now = 2
+        #expect(session.canWake && session.canRequest)
+        _ = session.handle(.wakeWordHeard)
+        #expect(session.canWake && !session.canRequest)
+        _ = session.handle(.wakeTapped(at: 2))
+        #expect(session.state == .answering)
+        #expect(!session.canWake)
+        _ = session.handle(.answerFinished)
+        clock.now = 100
+        _ = session.handle(.wakeTapped(at: 100))
+        #expect(!session.canWake)
+        _ = session.handle(.recordingStopped)
+        #expect(!session.canWake)
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 /// What the assistant window's buttons do, as a pure state machine: the app
 /// feeds it taps and replies, and carries out the effects it returns (sending,
-/// waiting, toggling the Prompt button). Nothing here touches a process, a
+/// waiting). Nothing here touches a process, a
 /// clock or the screen, so it can be tested without any of them.
 ///
 /// One request at a time: the LLM backends reject a second `send` while one
@@ -11,7 +11,9 @@ import Foundation
 public final class AssistantSession {
     public enum Event: Equatable {
         /// `at` is seconds since the capture started, the transcript's clock.
-        case promptTapped(at: TimeInterval)
+        case wakeTapped(at: TimeInterval)
+        /// The wake word was heard.
+        case wakeWordHeard
         case panicTapped
         case analyzeTapped
         case helpTapped
@@ -19,7 +21,7 @@ public final class AssistantSession {
         /// The user typed a request and sent it.
         case typedPromptSubmitted(String)
         /// The `waitThenSend` delay is over.
-        case promptWaitElapsed
+        case waitElapsed
         /// The answer stream ended, successfully or not.
         case answerFinished
         case recordingStopped
@@ -27,34 +29,37 @@ public final class AssistantSession {
 
     public enum Effect: Equatable {
         case send(AssistantAction)
-        /// Come back with `promptWaitElapsed` after this long.
+        /// Come back with `waitElapsed` after this long.
         case waitThenSend(seconds: TimeInterval)
-        case setPromptRecording(Bool)
         /// Shown in the window; nothing is sent.
         case showMessage(String)
     }
 
     public enum State: Equatable {
         case idle
-        case promptOpen(since: TimeInterval)
-        case waitingForPrompt(from: TimeInterval, to: TimeInterval)
+        /// The bell was tapped at `tappedAt`; waiting for the transcription to
+        /// catch up, `waited` seconds so far.
+        case waitingForWake(tappedAt: TimeInterval, waited: TimeInterval)
+        /// The wake word was heard; waiting for the speaker to finish.
+        case wakeArmed(armedAt: TimeInterval, lastWord: TimeInterval, quietSince: TimeInterval)
         case answering
         case stopped
     }
 
-    /// The model emits words about 1.2 s after they are spoken; reading the
-    /// span a little later than that catches the last words before the tap.
-    public static let promptWait: TimeInterval = 1.5
-    /// When the span is still empty after `promptWait`, the transcription is
-    /// running behind: look again this often, up to `promptMaxWait` in all,
-    /// before saying nothing was heard.
-    public static let promptRetry: TimeInterval = 0.5
-    public static let promptMaxWait: TimeInterval = 6
+    /// How often the wake waits re-check the transcript.
+    public static let wakeTick: TimeInterval = 0.25
+    /// After the bell, the longest wait for the transcription to catch up.
+    public static let wakeMaxWait: TimeInterval = 1.0
+    /// After the wake word, silence that means the sentence is over.
+    public static let wakeWordQuiet: TimeInterval = 1.5
+    /// After the wake word, the longest wait even if people keep talking.
+    public static let wakeWordMaxWait: TimeInterval = 15
+    /// After an answer, the wake word is ignored this long.
+    public static let wakeWordCooldown: TimeInterval = 10
     public static let nothingToAnalyze = "Nothing to analyze yet"
     public static let nothingToWorkWith = "Nothing to work with yet"
     /// What Analyze looks back over, around the others' last passage or on its own.
     public static let analyzeWindow: TimeInterval = 180
-    public static let nothingHeard = "Nothing was heard between the two taps"
 
     public private(set) var state: State = .idle
 
@@ -62,8 +67,8 @@ public final class AssistantSession {
     private let now: () -> TimeInterval
     /// UTF-16 offset into `transcript.rendered()` of what has been sent.
     private var cursor = 0
-    /// How long the current prompt has been waited for since the second tap.
-    private var promptWaited: TimeInterval = 0
+    /// When the last answer ended, for the wake word's cooldown.
+    private var lastAnswerEnd: TimeInterval = -.infinity
 
     /// `now`: seconds since the capture started, same clock as the taps.
     public init(transcript: MeetingTranscript, now: @escaping () -> TimeInterval) {
@@ -74,12 +79,23 @@ public final class AssistantSession {
     /// Panic, Analyze and a typed prompt: only with nothing open or in flight.
     public var canRequest: Bool { state == .idle }
 
-    /// Prompt: to open one, or to close the one that is open.
-    public var canTapPrompt: Bool {
+    /// The bell, or the wake word: with nothing in flight, or to send an armed one now.
+    public var canWake: Bool {
         switch state {
-        case .idle, .promptOpen: return true
-        case .waitingForPrompt, .answering, .stopped: return false
+        case .idle, .wakeArmed: return true
+        case .waitingForWake, .answering, .stopped: return false
         }
+    }
+
+    private func sendWake() -> [Effect] {
+        let end = now()
+        let recent = transcript.text(from: max(0, end - Self.analyzeWindow), to: end)
+        guard !recent.isEmpty else {
+            state = .idle
+            return [.showMessage(Self.nothingToWorkWith)]
+        }
+        state = .answering
+        return [.send(.wake(recentExchange: recent))]
     }
 
     public func handle(_ event: Event) -> [Effect] {
@@ -88,33 +104,42 @@ public final class AssistantSession {
             return []
 
         case (_, .recordingStopped):
-            let wasOpen: Bool
-            if case .promptOpen = state { wasOpen = true } else { wasOpen = false }
             // A wait already scheduled comes back to `.stopped` and sends nothing.
             state = .stopped
-            return wasOpen ? [.setPromptRecording(false)] : []
+            return []
 
-        case let (.idle, .promptTapped(at)):
-            state = .promptOpen(since: at)
-            return [.setPromptRecording(true)]
+        case let (.idle, .wakeTapped(at)):
+            state = .waitingForWake(tappedAt: at, waited: 0)
+            return [.waitThenSend(seconds: Self.wakeTick)]
 
-        case let (.promptOpen(since), .promptTapped(at)):
-            state = .waitingForPrompt(from: since, to: at)
-            promptWaited = Self.promptWait
-            return [.setPromptRecording(false), .waitThenSend(seconds: Self.promptWait)]
+        case (.wakeArmed, .wakeTapped):
+            return sendWake()
 
-        case let (.waitingForPrompt(from, to), .promptWaitElapsed):
-            let spoken = transcript.text(from: from, to: to)
-            guard !spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                if promptWaited + Self.promptRetry <= Self.promptMaxWait + 0.001 {
-                    promptWaited += Self.promptRetry
-                    return [.waitThenSend(seconds: Self.promptRetry)]
-                }
-                state = .idle
-                return [.showMessage(Self.nothingHeard)]
+        case let (.waitingForWake(tappedAt, waited), .waitElapsed):
+            let waited = waited + Self.wakeTick
+            if transcript.lastWordTime >= tappedAt || waited >= Self.wakeMaxWait - 0.001 {
+                return sendWake()
             }
-            state = .answering
-            return [.send(.prompt(spoken: spoken))]
+            state = .waitingForWake(tappedAt: tappedAt, waited: waited)
+            return [.waitThenSend(seconds: Self.wakeTick)]
+
+        case (.idle, .wakeWordHeard):
+            guard now() - lastAnswerEnd >= Self.wakeWordCooldown else { return [] }
+            state = .wakeArmed(armedAt: now(), lastWord: transcript.lastWordTime, quietSince: now())
+            return [.waitThenSend(seconds: Self.wakeTick)]
+
+        case let (.wakeArmed(armedAt, lastWord, quietSince), .waitElapsed):
+            var lastWord = lastWord, quietSince = quietSince
+            let latest = transcript.lastWordTime
+            if latest != lastWord {
+                lastWord = latest
+                quietSince = now()
+            }
+            if now() - quietSince >= Self.wakeWordQuiet || now() - armedAt >= Self.wakeWordMaxWait {
+                return sendWake()
+            }
+            state = .wakeArmed(armedAt: armedAt, lastWord: lastWord, quietSince: quietSince)
+            return [.waitThenSend(seconds: Self.wakeTick)]
 
         case (.idle, .panicTapped):
             state = .answering
@@ -151,11 +176,11 @@ public final class AssistantSession {
 
         case (.answering, .answerFinished):
             state = .idle
+            lastAnswerEnd = now()
             return []
 
         default:
-            // A tap while a prompt is open (other than Prompt), waiting or
-            // answering; or a stray elapsed/finished event.
+            // A tap while waiting or answering; or a stray elapsed/finished event.
             return []
         }
     }

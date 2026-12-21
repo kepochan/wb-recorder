@@ -170,7 +170,8 @@ private let sample = [AssistantExchange(time: t0, action: "Prompt", spoken: "and
     #expect(record.action == "Prompt")
     #expect(record.spoken == "what is the budget?")
     #expect(AssistantAction.panic(lastMinute: "x").exchangeRecord.spoken == nil)
-    #expect(AssistantAction.prompt(spoken: "hi").exchangeRecord.action == "Prompt")
+    #expect(AssistantAction.wake(recentExchange: "hi").exchangeRecord.action == "Wake")
+    #expect(AssistantAction.wake(recentExchange: "hi").exchangeRecord.spoken == nil)
 }
 
 @Test func snapshotKeepsUnfinishedExchanges() {

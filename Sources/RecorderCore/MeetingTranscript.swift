@@ -93,8 +93,6 @@ public final class MeetingTranscript {
         return (String(decoding: all[start...], as: UTF16.self), all.count)
     }
 
-    /// Passages made of the words spoken in [from, to] (audio time, after the
-    /// delay shift), with the same tags as `rendered()`.
     /// Audio time of the newest word, as the worker reported it (before the
     /// delay is taken off). For diagnostics.
     public var lastAudioTime: TimeInterval {
@@ -102,6 +100,15 @@ public final class MeetingTranscript {
         return passages.last?.lastRawTime ?? 0
     }
 
+    /// When the newest word was spoken: the shifted `end` of the newest
+    /// segment, on the same clock as `text(from:to:)` and the taps. 0 when empty.
+    public var lastWordTime: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return segments.last?.end ?? 0
+    }
+
+    /// Passages made of the words spoken in [from, to] (audio time, after the
+    /// delay shift), with the same tags as `rendered()`.
     public func text(from: TimeInterval, to: TimeInterval) -> String {
         lock.lock(); defer { lock.unlock() }
         var lines: [(Int, String)] = []
