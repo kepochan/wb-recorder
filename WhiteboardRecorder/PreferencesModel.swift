@@ -204,13 +204,15 @@ final class PreferencesModel: ObservableObject {
     private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
 
     private static func currentSkillState() -> WbMeetingSkill.State {
-        WbMeetingSkill.state(home: home, liveFile: LiveMeetingFile.defaultURL)
+        WbMeetingSkill.state(home: home, transcriptFile: LiveMeetingFile.transcriptURL,
+                             assistantFile: LiveMeetingFile.assistantURL)
     }
 
     /// Install or update the `/wb-meeting` Claude Code skill (only from its button).
     func installSkill() {
         skillError = nil
-        do { try WbMeetingSkill.install(home: Self.home, liveFile: LiveMeetingFile.defaultURL) }
+        do { try WbMeetingSkill.install(home: Self.home, transcriptFile: LiveMeetingFile.transcriptURL,
+                                         assistantFile: LiveMeetingFile.assistantURL) }
         catch { skillError = "The skill could not be installed: \(error.localizedDescription)" }
         skillState = Self.currentSkillState()
     }

@@ -149,7 +149,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private var exchanges = AssistantExchangeRecorder()
     /// The running meeting as a local file for a Claude Code skill; removed on
     /// every way out of the assistant.
-    private let liveFile = LiveMeetingFile()
+    private let transcriptFile = LiveMeetingFile(url: LiveMeetingFile.transcriptURL)
+    private let assistantFile = LiveMeetingFile(url: LiveMeetingFile.assistantURL)
     private static let liveFileLog = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "live-file")
     /// Wake timing, to explain a missed wake: `log show --predicate 'category == "assistant"'`.
     private static let log = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "assistant")
@@ -422,9 +423,9 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         })
     }
 
-    /// Checks every 2 s and rewrites the live file only when the transcript or
-    /// the exchanges changed (so "updated" moves only with new content and a
-    /// quiet meeting causes no disk write). Cancelled by `tearDown`, before the file is removed.
+    /// Checks every 2 s and rewrites each live file only when its own part
+    /// changed (so "updated" moves only with new words and a quiet meeting
+    /// causes no disk write). Cancelled by `tearDown`, before the files are removed.
     private func startLiveFile(_ live: Live) {
         live.tasks.append(Task { [weak self, weak live] in
             while !Task.isCancelled {
@@ -432,18 +433,20 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 let transcript = live.transcript.rendered()
                 let exchanges = self.exchanges.snapshot()
                 do {
-                    if transcript != live.writtenTranscript || exchanges != live.writtenExchanges {
-                        try self.liveFile.update(LiveMeetingFile.markdown(
-                            startedAt: live.startedAt, updatedAt: Date(),
-                            transcript: transcript, exchanges: exchanges))
+                    if transcript != live.writtenTranscript {
+                        try self.transcriptFile.update(LiveMeetingFile.transcriptMarkdown(
+                            startedAt: live.startedAt, updatedAt: Date(), transcript: transcript))
                         // Only after a successful write: a failed one retries next tick.
                         live.writtenTranscript = transcript
+                    }
+                    if exchanges != live.writtenExchanges {
+                        try self.assistantFile.update(LiveMeetingFile.assistantMarkdown(exchanges: exchanges))
                         live.writtenExchanges = exchanges
                     }
                 } catch {
                     if !live.liveFileErrorLogged {
                         live.liveFileErrorLogged = true
-                        Self.liveFileLog.error("Could not write the live meeting file: \(error.localizedDescription, privacy: .public)")
+                        Self.liveFileLog.error("Could not write the live meeting files: \(error.localizedDescription, privacy: .public)")
                     }
                 }
                 try? await Task.sleep(nanoseconds: Self.liveFileInterval)
@@ -452,10 +455,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     }
 
     private func removeLiveFile() {
-        do {
-            try liveFile.remove()
-        } catch {
-            Self.liveFileLog.error("Could not remove the live meeting file: \(error.localizedDescription, privacy: .public)")
+        for file in [transcriptFile, assistantFile] {
+            do {
+                try file.remove()
+            } catch {
+                Self.liveFileLog.error("Could not remove a live meeting file: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
