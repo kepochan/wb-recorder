@@ -28,6 +28,9 @@ import SwiftUI
     /// The toggles can be used (to turn on, or to turn off what is on).
     @Published var canUseCode = false
     @Published var canUseWhiteboard = false
+    /// The Wake word pill: on by default when Preferences has a wake word.
+    @Published var wakeWordOn = false
+    @Published var canUseWakeWord = false
     /// The folder Code would read, for the menu ("Code (repo)").
     @Published var codeFolderName: String?
     /// Why a toggle is off, as help text: the API backend's reason for both,
@@ -53,6 +56,7 @@ import SwiftUI
     var onTyped: (String) -> Bool = { _ in false }
     var onToggleCode: () -> Void = {}
     var onToggleWhiteboard: () -> Void = {}
+    var onToggleWakeWord: () -> Void = {}
     var onApprove: () -> Void = {}
     var onDeny: () -> Void = {}
     var onStop: () -> Void = {}
@@ -69,6 +73,8 @@ import SwiftUI
         access = .none
         canUseCode = false
         canUseWhiteboard = false
+        wakeWordOn = false
+        canUseWakeWord = false
         codeFolderName = nil
         accessUnavailableReason = nil
         codeUnavailableReason = nil
@@ -175,9 +181,9 @@ struct AssistantView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            // What Claude may use in this meeting: off at the start of each one,
-            // one click to turn on. On the status line, so the state is read at
-            // a glance with everything else.
+            // What Claude may use in this meeting (Code and Whiteboard off at
+            // the start of each one), and whether saying the wake word wakes it
+            // (on by default). On the status line, read at a glance.
             HStack(spacing: 6) {
                 AccessPill(title: model.codeFolderName.map { "Code · \($0)" } ?? "Code",
                            systemImage: "chevron.left.forwardslash.chevron.right",
@@ -195,6 +201,14 @@ struct AssistantView: View {
                                ?? (model.access.whiteboard ? "Claude can use Whiteboard. Click to turn off."
                                                            : "Let Claude use your Whiteboard workspace"),
                            action: model.onToggleWhiteboard)
+                AccessPill(title: "Wake word",
+                           systemImage: "waveform",
+                           isOn: model.wakeWordOn,
+                           isEnabled: model.canUseWakeWord,
+                           help: !model.canUseWakeWord ? "Set a wake word in Preferences"
+                               : model.wakeWordOn ? "Saying the wake word wakes Claude. Click to turn off for this meeting."
+                                                  : "Let the wake word wake Claude in this meeting",
+                           action: model.onToggleWakeWord)
             }
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
         }

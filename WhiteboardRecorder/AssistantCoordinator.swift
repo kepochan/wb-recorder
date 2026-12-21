@@ -103,6 +103,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         var answer: AnswerInFlight?
         /// Listens to the transcript for the wake word.
         var wakeWord: WakeWordDetector
+        /// The Wake word pill: on at the start of each meeting.
+        var wakeWordOn = true
         /// The one pending `waitThenSend` tick; a stale one must never cut a later wait short.
         var waitTask: Task<Void, Never>?
 
@@ -117,6 +119,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             self.llm = llm
             self.wakeWord = wakeWord
             self.usesLocalClaude = llm is ClaudeCodeSession
+            // The web is always open to Claude on this Mac; the API has no tools.
+            self.access = usesLocalClaude ? ClaudeAccess(web: true) : .none
             // Taps and "now" are dated on the audio the ring kept, the clock
             // the transcript dates its words on: wall time drifts away from
             // it whenever cycles are dropped, and a prompt's span then misses
@@ -174,6 +178,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         model.onToggleCode = { [weak self] in self?.toggleCode() }
         model.onToggleWhiteboard = { [weak self] in self?.toggleWhiteboard() }
+        model.onToggleWakeWord = { [weak self] in self?.toggleWakeWord() }
         model.onApprove = { [weak self] in self?.approve() }
         model.onDeny = { [weak self] in self?.deny() }
         model.onStop = { [weak self] in self?.stopAnswer() }
@@ -313,7 +318,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             }
             return ClaudeAPIClient(apiKey: key, session: URLSession.shared)
         default:
-            return ClaudeCodeSession()
+            return ClaudeCodeSession(access: ClaudeAccess(web: true))
         }
     }
 
@@ -361,7 +366,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 // Always fed, so the detector's buffer stays coherent; acted on only when ready.
                 if live.wakeWord.feed(delta.text) {
                     Self.log.info("wake word heard")
-                    if live.transcriberRunning && live.llmReady {
+                    if live.wakeWordOn && live.transcriberRunning && live.llmReady {
                         self.dispatch(.wakeWordHeard, label: "Wake")
                     }
                 }
@@ -703,6 +708,14 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         requestAccess(next, live: live)
     }
 
+    /// For this meeting only, and without restarting Claude: the detector
+    /// keeps listening, its hits are just not acted on.
+    private func toggleWakeWord() {
+        guard let live, live.wakeWord.isEnabled else { return }
+        live.wakeWordOn.toggle()
+        refreshAccess()
+    }
+
     /// Applies at once when nothing is under way, else when it ends: a
     /// restart mid-answer would lose it, and one during a wake wait would
     /// send the request to a claude still starting.
@@ -900,6 +913,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
 
     /// The toggles: what can be turned on (or off), and why not.
     private func refreshAccess() {
+        model.canUseWakeWord = live?.wakeWord.isEnabled ?? false
+        model.wakeWordOn = model.canUseWakeWord && (live?.wakeWordOn ?? false)
         guard let live else {
             model.canUseCode = false
             model.canUseWhiteboard = false
