@@ -4,16 +4,27 @@ import Foundation
 public struct ClaudeAccess: Equatable, Sendable {
     public var codeFolder: URL?
     public var whiteboard: Bool
+    /// WebSearch and WebFetch, with no approval. Always on for Claude on this
+    /// Mac (the user's choice: full freedom on the web), never for the API.
+    public var web: Bool
 
-    public init(codeFolder: URL? = nil, whiteboard: Bool = false) {
+    public init(codeFolder: URL? = nil, whiteboard: Bool = false, web: Bool = false) {
         self.codeFolder = codeFolder
         self.whiteboard = whiteboard
+        self.web = web
     }
 
     public static let none = ClaudeAccess()
-    public var isEmpty: Bool { codeFolder == nil && !whiteboard }
+    public var isEmpty: Bool { codeFolder == nil && !whiteboard && !web }
 
     static let codeTools: Set<String> = ["Read", "Grep", "Glob"]
+    static let webTools: Set<String> = ["WebSearch", "WebFetch"]
+
+    /// The `--tools` value: built-in tools only; Whiteboard comes from its MCP config.
+    var builtInTools: String {
+        ((codeFolder == nil ? [] : ["Read", "Grep", "Glob"]) + (web ? ["WebSearch", "WebFetch"] : []))
+            .joined(separator: ",")
+    }
 
     /// True when a tool request must be denied without asking the user: a
     /// Read, Grep or Glob that reaches outside the code folder (or names no
@@ -25,6 +36,7 @@ public struct ClaudeAccess: Equatable, Sendable {
     /// Whiteboard is on. Whiteboard writes still go through Approve/Deny.
     public func isAllowedWithoutAsking(toolName: String) -> Bool {
         if Self.codeTools.contains(toolName) { return codeFolder != nil }
+        if Self.webTools.contains(toolName) { return web }
         let prefix = "mcp__whiteboard__"
         guard whiteboard, toolName.hasPrefix(prefix) else { return false }
         let tool = String(toolName.dropFirst(prefix.count))
@@ -139,7 +151,7 @@ public enum ClaudeLaunch {
     public static func arguments(system: String, access: ClaudeAccess, mcpConfig: URL?) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
                     "--verbose", "--include-partial-messages",
-                    "--tools", access.codeFolder == nil ? "" : "Read,Grep,Glob",
+                    "--tools", access.builtInTools,
                     "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]
         if access.whiteboard, let mcpConfig { args += ["--mcp-config", mcpConfig.path] }
         if !access.isEmpty { args += ["--permission-prompts", "host", "--permission-prompt-tool", "stdio"] }
@@ -171,6 +183,8 @@ public enum ToolDescription {
         case "Read": line = "Read the code" + (detail.map { ": \($0)" } ?? "")
         case "Grep": line = "Search the code" + (detail.map { ": \($0)" } ?? "")
         case "Glob": line = "Find files in the code" + (detail.map { ": \($0)" } ?? "")
+        case "WebSearch": line = "Search the web" + (detail.map { ": \($0)" } ?? "")
+        case "WebFetch": line = "Read a web page" + ((object["url"] as? String).map { ": \($0)" } ?? "")
         default:
             let name = humanized(toolName)
             line = (isWhiteboard(toolName) ? "Whiteboard: \(name)" : name) + (detail.map { " — \($0)" } ?? "")
@@ -191,6 +205,8 @@ public enum ToolDescription {
     public static func activity(toolName: String) -> String {
         switch toolName {
         case "Read", "Grep", "Glob": return "Reading the code…"
+        case "WebSearch": return "Searching the web…"
+        case "WebFetch": return "Reading a web page…"
         case _ where isWhiteboard(toolName): return "Using Whiteboard…"
         default: return "Using \(humanized(toolName))…"
         }

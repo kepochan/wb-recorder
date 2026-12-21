@@ -38,6 +38,36 @@ struct ClaudeAccessTests {
         #expect(!args.contains("--mcp-config"))
     }
 
+    @Test func webAccessAddsTheWebToolsAndAsksTheHost() {
+        let web = ClaudeAccess(web: true)
+        #expect(!web.isEmpty)
+        let args = ClaudeLaunch.arguments(system: "S", access: web, mcpConfig: nil)
+        let t = args.firstIndex(of: "--tools")
+        if let t { #expect(args[t + 1] == "WebSearch,WebFetch") }
+        #expect(args.contains("--permission-prompts"))
+        #expect(!args.contains("--mcp-config"))
+        let both = ClaudeLaunch.arguments(system: "S", access: ClaudeAccess(codeFolder: URL(fileURLWithPath: "/c"), web: true),
+                                          mcpConfig: nil)
+        let b = both.firstIndex(of: "--tools")
+        if let b { #expect(both[b + 1] == "Read,Grep,Glob,WebSearch,WebFetch") }
+    }
+
+    @Test func webToolsNeedNoApprovalOnlyWhenWebIsOn() {
+        #expect(ClaudeAccess(web: true).isAllowedWithoutAsking(toolName: "WebSearch"))
+        #expect(ClaudeAccess(web: true).isAllowedWithoutAsking(toolName: "WebFetch"))
+        #expect(!ClaudeAccess(whiteboard: true).isAllowedWithoutAsking(toolName: "WebFetch"))
+        #expect(!ClaudeAccess(web: true).refusesOutright(toolName: "WebFetch", input: Data("{}".utf8)))
+    }
+
+    @Test func webToolsAreDescribed() {
+        let fetch = Data(#"{"url":"https://example.com/a","prompt":"p"}"#.utf8)
+        #expect(ToolDescription.approval(toolName: "WebFetch", input: fetch) == "Read a web page: https://example.com/a")
+        let search = Data(#"{"query":"swift actors"}"#.utf8)
+        #expect(ToolDescription.approval(toolName: "WebSearch", input: search) == "Search the web: swift actors")
+        #expect(ToolDescription.activity(toolName: "WebSearch") == "Searching the web…")
+        #expect(ToolDescription.activity(toolName: "WebFetch") == "Reading a web page…")
+    }
+
     @Test func whiteboardAccessLoadsOnlyItsConfig() {
         let args = ClaudeLaunch.arguments(system: "S", access: ClaudeAccess(codeFolder: nil, whiteboard: true),
                                           mcpConfig: URL(fileURLWithPath: "/x/mcp.json"))
@@ -252,7 +282,7 @@ struct ClaudeAccessTests {
         #expect(ToolDescription.activity(toolName: "Read") == "Reading the code…")
         #expect(ToolDescription.activity(toolName: "Glob") == "Reading the code…")
         #expect(ToolDescription.activity(toolName: "mcp__whiteboard__read_ticket") == "Using Whiteboard…")
-        #expect(ToolDescription.activity(toolName: "WebSearch") == "Using WebSearch…")
+        #expect(ToolDescription.activity(toolName: "TodoWrite") == "Using TodoWrite…")
     }
 
     @Test func turningAnAccessOnIsTheConsentForReading() {
