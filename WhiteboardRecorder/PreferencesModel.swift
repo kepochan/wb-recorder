@@ -26,6 +26,7 @@ final class PreferencesModel: ObservableObject {
     @Published var anthropicKey = ""
     @Published var analysisLanguage = "fr"
     @Published var assistantVocabulary = ""
+    @Published var wakeWords = ""
     /// The folder the assistant may read when Code is turned on; nil: none.
     @Published var codeFolder: URL?
     @Published var assistantInstalled = false
@@ -63,6 +64,7 @@ final class PreferencesModel: ObservableObject {
         assistantBackend = preferences.assistantBackend
         analysisLanguage = preferences.analysisLanguage
         assistantVocabulary = preferences.assistantVocabulary
+        wakeWords = preferences.wakeWords
         codeFolder = preferences.codeFolder
         assistantInstalled = AssistantInstaller.isInstalled()
         // The switch is only on when there is something to run: a model
@@ -122,6 +124,7 @@ final class PreferencesModel: ObservableObject {
         preferences.assistantBackend = assistantBackend
         preferences.analysisLanguage = analysisLanguage
         preferences.assistantVocabulary = assistantVocabulary
+        preferences.wakeWords = wakeWords
         preferences.codeFolder = codeFolder
         let trimmedAnthropicKey = anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedAnthropicKey.isEmpty {

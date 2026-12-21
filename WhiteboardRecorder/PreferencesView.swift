@@ -183,6 +183,12 @@ struct PreferencesView: View {
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.secondary)
 
+        TextField("Wake word", text: $model.wakeWords, prompt: Text("Claude, Clode, Klod"))
+        Text("Comma-separated spellings. Saying one makes the assistant react to the last few minutes, like the bell. Empty turns it off. Used from the next recording.")
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.secondary)
+
         Text("The speech model is a modified version of Voxtral by Mistral AI, licensed under the Apache License 2.0.")
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)

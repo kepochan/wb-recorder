@@ -19,9 +19,8 @@ import SwiftUI
     /// Loading, starting Claude or waiting for an answer: the status light pulses.
     @Published var isBusy = false
     @Published var answers: [Answer] = []
-    @Published var promptOpen = false
     @Published var canRequest = false
-    @Published var canTapPrompt = false
+    @Published var canWake = false
 
     // Access for this meeting (Code, Whiteboard), off when it starts.
     /// What the user chose; a change asked mid-answer applies when it ends.
@@ -45,7 +44,7 @@ import SwiftUI
     /// "Reading the code…", "Using Whiteboard…" while a tool runs.
     @Published var toolActivity: String?
 
-    var onPrompt: () -> Void = {}
+    var onWake: () -> Void = {}
     var onPanic: () -> Void = {}
     var onAnalyze: () -> Void = {}
     var onHelp: () -> Void = {}
@@ -65,9 +64,8 @@ import SwiftUI
         statusIsError = false
         isBusy = false
         answers = []
-        promptOpen = false
         canRequest = false
-        canTapPrompt = false
+        canWake = false
         access = .none
         canUseCode = false
         canUseWhiteboard = false
@@ -133,11 +131,10 @@ struct AssistantView: View {
 
     // MARK: - Status
 
-    private enum Light { case error, recording, busy, ready, idle }
+    private enum Light { case error, busy, ready, idle }
 
     private var light: Light {
         if model.statusIsError { return .error }
-        if model.promptOpen { return .recording }
         if model.isBusy { return .busy }
         if model.canRequest { return .ready }
         return .idle
@@ -145,7 +142,7 @@ struct AssistantView: View {
 
     private var lightColor: Color {
         switch light {
-        case .error, .recording: return .red
+        case .error: return .red
         case .busy: return .orange
         case .ready: return .green
         case .idle: return .secondary
@@ -157,8 +154,8 @@ struct AssistantView: View {
             Circle()
                 .fill(lightColor)
                 .frame(width: 8, height: 8)
-                .opacity(light == .busy || light == .recording ? 0.35 : 1)
-                .animation(light == .busy || light == .recording
+                .opacity(light == .busy ? 0.35 : 1)
+                .animation(light == .busy
                            ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true)
                            : .default,
                            value: light)
@@ -272,7 +269,7 @@ struct AssistantView: View {
         VStack(alignment: .leading, spacing: 10) {
             hint("Panic", "one sentence you can say right now.")
             hint("Analyze", "what the others just said, or the last few minutes.")
-            hint("Mic", "speak your question, click again when done.")
+            hint("Bell", "Claude reacts to the last few minutes. Saying its name does the same.")
             hint("Field", "type a question; Shift-Return for a new line.")
         }
         .font(.callout)
@@ -357,22 +354,19 @@ struct AssistantView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Button { model.onPrompt() } label: {
-                Image(systemName: model.promptOpen ? "stop.circle.fill" : "mic.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(model.promptOpen ? Color.white : Color.primary)
+            Button { model.onWake() } label: {
+                HotelBellIcon()
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(model.promptOpen ? Color.red : Color.secondary.opacity(0.15)))
+                    .background(Circle().fill(Color.secondary.opacity(0.15)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .disabled(!model.canTapPrompt)
-            .opacity(model.canTapPrompt ? 1 : 0.4)
-            .help(model.promptOpen ? "Finish your spoken prompt" : "Speak a prompt, click again when done")
-            .accessibilityLabel(model.promptOpen ? "Finish spoken prompt" : "Speak a prompt")
+            .disabled(!model.canWake)
+            .opacity(model.canWake ? 1 : 0.4)
+            .help("Wake Claude: it reacts to the last few minutes")
+            .accessibilityLabel("Wake Claude")
 
-            TextField(model.promptOpen ? "Listening… click the mic when done" : "Ask the assistant…",
-                      text: $typed, axis: .vertical)
+            TextField("Ask the assistant…", text: $typed, axis: .vertical)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
                 .focused($fieldFocused)

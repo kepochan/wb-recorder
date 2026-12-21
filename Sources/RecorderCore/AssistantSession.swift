@@ -79,7 +79,7 @@ public final class AssistantSession {
     /// Panic, Analyze and a typed prompt: only with nothing open or in flight.
     public var canRequest: Bool { state == .idle }
 
-    /// The bell, or the wake word: with nothing in flight, or to send an armed one now.
+    /// The bell: with nothing in flight, or to send an armed wake word now.
     public var canWake: Bool {
         switch state {
         case .idle, .wakeArmed: return true

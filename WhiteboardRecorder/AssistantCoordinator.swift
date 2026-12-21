@@ -101,15 +101,21 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         var whiteboardEntry: Data?
         var whiteboardChecked = false
         var answer: AnswerInFlight?
+        /// Listens to the transcript for the wake word.
+        var wakeWord: WakeWordDetector
+        /// The one pending `waitThenSend` tick; a stale one must never cut a later wait short.
+        var waitTask: Task<Void, Never>?
 
         init(startedAt: Date, ring: LiveAudioRing, labeler: SharedSpeakerLabeler,
-             transcript: MeetingTranscript, transcriber: VoxtralTranscriber, llm: LLMClient) {
+             transcript: MeetingTranscript, transcriber: VoxtralTranscriber, llm: LLMClient,
+             wakeWord: WakeWordDetector) {
             self.startedAt = startedAt
             self.ring = ring
             self.labeler = labeler
             self.transcript = transcript
             self.transcriber = transcriber
             self.llm = llm
+            self.wakeWord = wakeWord
             self.usesLocalClaude = llm is ClaudeCodeSession
             // Taps and "now" are dated on the audio the ring kept, the clock
             // the transcript dates its words on: wall time drifts away from
@@ -145,18 +151,18 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     /// every way out of the assistant.
     private let liveFile = LiveMeetingFile()
     private static let liveFileLog = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "live-file")
-    /// Prompt timing, to explain a "nothing heard": `log show --predicate 'category == "assistant"'`.
+    /// Wake timing, to explain a missed wake: `log show --predicate 'category == "assistant"'`.
     private static let log = Logger(subsystem: "com.kepochan.whiteboard-recorder", category: "assistant")
     private static let liveFileInterval: UInt64 = 2_000_000_000
 
     init(preferences: Preferences, capture: CoreAudioCapture) {
         self.preferences = preferences
         self.capture = capture
-        model.onPrompt = { [weak self] in
+        model.onWake = { [weak self] in
             guard let self, let live = self.live else { return }
             let at = live.ring.keptSeconds
-            Self.log.info("prompt tap at audio \(at, format: .fixed(precision: 2), privacy: .public)s, wall \(live.elapsed, format: .fixed(precision: 2), privacy: .public)s, transcript up to \(live.transcript.lastAudioTime, format: .fixed(precision: 2), privacy: .public)s, dropped \(live.ring.droppedFrames, privacy: .public) frames")
-            self.dispatch(.promptTapped(at: at), label: "Prompt")
+            Self.log.info("wake tap at audio \(at, format: .fixed(precision: 2), privacy: .public)s, wall \(live.elapsed, format: .fixed(precision: 2), privacy: .public)s, transcript up to \(live.transcript.lastAudioTime, format: .fixed(precision: 2), privacy: .public)s, dropped \(live.ring.droppedFrames, privacy: .public) frames")
+            self.dispatch(.wakeTapped(at: at), label: "Wake")
         }
         model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
         model.onAnalyze = { [weak self] in self?.dispatch(.analyzeTapped, label: "Analyze") }
@@ -337,7 +343,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         let transcriber = VoxtralTranscriber(launch: workerLaunch(installer: installer),
                                              workingDirectory: installer.workerDirectory)
         let live = Live(startedAt: startedAt, ring: ring, labeler: labeler,
-                        transcript: transcript, transcriber: transcriber, llm: llm)
+                        transcript: transcript, transcriber: transcriber, llm: llm,
+                        wakeWord: WakeWordDetector(variants: preferences.wakeWordVariants))
         self.live = live
         startLiveFile(live)
         if let session = llm as? ClaudeCodeSession { wireTools(session, live: live) }
@@ -350,6 +357,10 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             DispatchQueue.main.async {
                 guard let self, let live, self.live === live else { return }
                 live.transcript.append(delta)
+                if live.wakeWord.feed(delta.text) {
+                    Self.log.info("wake word heard")
+                    self.dispatch(.wakeWordHeard, label: "Wake")
+                }
             }
         }
         transcriber.onStateChange = { [weak self, weak live] state in
@@ -493,25 +504,25 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         var sent = false
         for effect in effects {
             switch effect {
-            case let .setPromptRecording(open):
-                model.promptOpen = open
             case let .showMessage(message):
-                if message == AssistantSession.nothingHeard {
-                    Self.log.notice("prompt: nothing heard; transcript up to \(live.transcript.lastAudioTime, format: .fixed(precision: 2), privacy: .public)s, ring at \(live.ring.keptSeconds, format: .fixed(precision: 2), privacy: .public)s")
-                }
                 model.answers.append(.init(time: Date(), action: label, text: message, isNote: true))
             case let .waitThenSend(seconds):
-                live.tasks.append(Task { [weak self, weak live] in
+                live.waitTask?.cancel()
+                let task = Task { [weak self, weak live] in
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                    guard let self, let live, self.live === live else { return }
-                    self.dispatch(.promptWaitElapsed, label: label)
-                })
+                    guard !Task.isCancelled, let self, let live, self.live === live else { return }
+                    self.dispatch(.waitElapsed, label: label)
+                }
+                live.waitTask = task
+                live.tasks.append(task)
             case let .send(action):
+                live.waitTask?.cancel()
                 sent = true
                 send(action, label: label, live: live)
             }
         }
-        // A prompt that ended with nothing heard is back to idle.
+        if !isWaiting(live) { live.waitTask?.cancel() }
+        // A wake that found nothing to send is back to idle.
         applyPendingAccessIfIdle(live)
         refresh()
         return sent
@@ -827,7 +838,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func refresh() {
         guard let live else {
             model.canRequest = false
-            model.canTapPrompt = false
+            model.canWake = false
             model.isBusy = false
             clearAnswerControls()
             return
@@ -846,7 +857,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         refreshAccess()
         let ready = live.transcriberRunning && live.llmReady
         model.canRequest = ready && live.session.canRequest
-        model.canTapPrompt = ready && live.session.canTapPrompt
+        model.canWake = ready && live.session.canWake
         model.isBusy = !ready || live.updatingWorker || live.session.state == .answering || isWaiting(live)
         if live.updatingWorker {
             model.status = "Updating the speech worker…"
@@ -860,10 +871,10 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             model.status = "Waiting for your approval"
         } else if let activity = model.toolActivity {
             model.status = activity
+        } else if case .wakeArmed = live.session.state {
+            model.status = "Heard the wake word — waiting for the end of the sentence"
         } else if live.session.state == .answering || isWaiting(live) {
             model.status = "Asking Claude…"
-        } else if model.promptOpen {
-            model.status = "Listening to your prompt — click the mic again when done"
         } else {
             model.status = "Listening"
         }
@@ -921,8 +932,10 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     }
 
     private func isWaiting(_ live: Live) -> Bool {
-        if case .waitingForPrompt = live.session.state { return true }
-        return false
+        switch live.session.state {
+        case .waitingForWake, .wakeArmed: return true
+        default: return false
+        }
     }
 
     private func showUnavailable(_ reason: String?) {
@@ -931,8 +944,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.statusIsError = true
         model.isBusy = false
         model.canRequest = false
-        model.canTapPrompt = false
-        model.promptOpen = false
+        model.canWake = false
         clearAnswerControls()
         refreshAccess()
     }
@@ -954,8 +966,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         model.statusIsError = true
         model.isBusy = false
         model.canRequest = false
-        model.canTapPrompt = false
-        model.promptOpen = false
+        model.canWake = false
     }
 
     /// Hard stops: the tail of the transcript and of an answer are thrown
