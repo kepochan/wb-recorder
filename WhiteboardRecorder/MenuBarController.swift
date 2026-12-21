@@ -51,7 +51,12 @@ import UniformTypeIdentifiers
         refreshIcon()
         statusItem.button?.target = self
         statusItem.button?.action = #selector(handleClick)
-        statusItem.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        // On release, not on press: the context menu was popped up from inside
+        // the button's mouse-down, so the button was still tracking the mouse
+        // under the menu and kept swallowing events after it closed — the
+        // Preferences window it opened could not scroll, nor take a click,
+        // until one click released it.
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         buildMenu()
     }
 
@@ -104,8 +109,9 @@ import UniformTypeIdentifiers
 
     @objc private func handleClick() {
         let event = NSApp.currentEvent
-        let isRightClick = event?.type == .rightMouseDown
-            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+        let isRightClick = event?.type == .rightMouseUp || event?.type == .rightMouseDown
+            || ((event?.type == .leftMouseUp || event?.type == .leftMouseDown)
+                && event?.modifierFlags.contains(.control) == true)
 
         if isRightClick {
             showMenu()
