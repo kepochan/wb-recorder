@@ -100,8 +100,10 @@ and never in a file in this repository. It needs the scopes `recordings:read`,
 
 Off by default. **Preferences… → Experimental → Live assistant** opens, next
 to each recording, a small window that listens to the meeting as it happens:
-**Prompt** (tap before and after a question you are asked), **Panic** (what was
-just said, explained) and **Analyze** (where the meeting stands). Turning it on
+**Prompt** (tap before and after a question you are asked), **Panic** (one
+sentence to say now), **Help** (win the debate: the other side's flaws, your
+counter-arguments, a question to ask), **Analyze** (where the meeting stands)
+and **Check** (what was missed, left unclear or left pending). Turning it on
 never affects the recording itself: if the assistant fails, it stops and says
 so, and the recording continues.
 

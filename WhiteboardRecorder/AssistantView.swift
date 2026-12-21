@@ -48,6 +48,8 @@ import SwiftUI
     var onPrompt: () -> Void = {}
     var onPanic: () -> Void = {}
     var onAnalyze: () -> Void = {}
+    var onHelp: () -> Void = {}
+    var onCheck: () -> Void = {}
     /// True when the request went out: only then does the view clear the field.
     var onTyped: (String) -> Bool = { _ in false }
     var onToggleCode: () -> Void = {}
@@ -303,12 +305,12 @@ struct AssistantView: View {
                 .disabled(!model.canRequest)
                 .help("One smart sentence to say now")
 
-                Button { model.onAnalyze() } label: {
-                    Label("Analyze", systemImage: "text.magnifyingglass")
-                }
-                .buttonStyle(DockButtonStyle(fill: Color.secondary.opacity(0.16), foreground: .primary))
-                .disabled(!model.canRequest)
-                .help("What the others just said, or the last few minutes")
+                dockButton("Help", systemImage: "shield.lefthalf.filled", action: model.onHelp,
+                           help: "Win the debate: their flaws, your counter-arguments, a question to ask")
+                dockButton("Analyze", systemImage: "text.magnifyingglass", action: model.onAnalyze,
+                           help: "What the others just said, or the last few minutes")
+                dockButton("Check", systemImage: "checklist", action: model.onCheck,
+                           help: "What was missed, left unclear or left pending")
             }
 
             composer
@@ -340,6 +342,17 @@ struct AssistantView: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.14)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.orange.opacity(0.5), lineWidth: 1))
         .accessibilityElement(children: .contain)
+    }
+
+    /// The quieter dock actions: same shape as Panic, neutral fill.
+    private func dockButton(_ title: String, systemImage: String, action: @escaping () -> Void,
+                            help: String) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+        }
+        .buttonStyle(DockButtonStyle(fill: Color.secondary.opacity(0.16), foreground: .primary))
+        .disabled(!model.canRequest)
+        .help(help)
     }
 
     private var composer: some View {

@@ -14,6 +14,8 @@ public final class AssistantSession {
         case promptTapped(at: TimeInterval)
         case panicTapped
         case analyzeTapped
+        case helpTapped
+        case checkTapped
         /// The user typed a request and sent it.
         case typedPromptSubmitted(String)
         /// The `waitThenSend` delay is over.
@@ -49,6 +51,7 @@ public final class AssistantSession {
     public static let promptRetry: TimeInterval = 0.5
     public static let promptMaxWait: TimeInterval = 6
     public static let nothingToAnalyze = "Nothing to analyze yet"
+    public static let nothingToWorkWith = "Nothing to work with yet"
     /// What Analyze looks back over, around the others' last passage or on its own.
     public static let analyzeWindow: TimeInterval = 180
     public static let nothingHeard = "Nothing was heard between the two taps"
@@ -132,6 +135,19 @@ public final class AssistantSession {
             }
             state = .answering
             return [.send(.analyze(theirPassage: passage, recentExchange: recent))]
+
+        case (.idle, .helpTapped):
+            let end = now()
+            let recent = transcript.text(from: max(0, end - Self.analyzeWindow), to: end)
+            guard !recent.isEmpty else { return [.showMessage(Self.nothingToWorkWith)] }
+            state = .answering
+            return [.send(.help(recentExchange: recent))]
+
+        case (.idle, .checkTapped):
+            // The whole meeting already travels with the session's transcript.
+            guard !transcript.rendered().isEmpty else { return [.showMessage(Self.nothingToWorkWith)] }
+            state = .answering
+            return [.send(.check)]
 
         case (.answering, .answerFinished):
             state = .idle

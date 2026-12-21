@@ -180,3 +180,30 @@ import Testing
     }
 }
 
+
+@Suite struct HelpCheckSessionTests {
+    private func transcript() -> MeetingTranscript { MeetingTranscript(delay: 0) { _, _ in .them } }
+
+    @Test func helpSendsTheRecentExchange() {
+        let words = transcript()
+        words.append(TranscriptDelta(audioTime: 10, text: "your plan costs too much"))
+        let session = AssistantSession(transcript: words, now: { 20 })
+        #expect(session.handle(.helpTapped) == [.send(.help(recentExchange: "[eux] your plan costs too much"))])
+        #expect(session.state == .answering)
+    }
+
+    @Test func checkSendsARequestOnTheWholeMeeting() {
+        let words = transcript()
+        words.append(TranscriptDelta(audioTime: 10, text: "we decide later"))
+        let session = AssistantSession(transcript: words, now: { 20 })
+        #expect(session.handle(.checkTapped) == [.send(.check)])
+        #expect(session.state == .answering)
+    }
+
+    @Test func helpAndCheckWithNothingSaidSendNothing() {
+        let session = AssistantSession(transcript: transcript(), now: { 20 })
+        #expect(session.handle(.helpTapped) == [.showMessage("Nothing to work with yet")])
+        #expect(session.handle(.checkTapped) == [.showMessage("Nothing to work with yet")])
+        #expect(session.state == .idle)
+    }
+}

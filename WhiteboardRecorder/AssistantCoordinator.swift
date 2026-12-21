@@ -160,6 +160,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         }
         model.onPanic = { [weak self] in self?.dispatch(.panicTapped, label: "Panic") }
         model.onAnalyze = { [weak self] in self?.dispatch(.analyzeTapped, label: "Analyze") }
+        model.onHelp = { [weak self] in self?.dispatch(.helpTapped, label: "Help") }
+        model.onCheck = { [weak self] in self?.dispatch(.checkTapped, label: "Check") }
         model.onTyped = { [weak self] text in
             self?.dispatch(.typedPromptSubmitted(text), label: "Prompt") ?? false
         }
