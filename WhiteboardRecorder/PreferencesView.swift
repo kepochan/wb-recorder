@@ -183,7 +183,7 @@ struct PreferencesView: View {
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.secondary)
 
-        TextField("Wake word", text: $model.wakeWords, prompt: Text("Claude, Clode, Klod"))
+        TextField("Wake word", text: $model.wakeWords, prompt: Text("Empty = off"))
         Text("Comma-separated spellings. Saying one makes the assistant react to the last few minutes, like the bell. Empty turns it off. Used from the next recording.")
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)

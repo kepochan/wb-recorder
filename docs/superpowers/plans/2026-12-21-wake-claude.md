@@ -4,7 +4,7 @@
 
 **Goal:** Replace the two-click spoken Prompt with a one-click "Wake" (hotel bell) and a configurable wake word, both asking Claude to react as a meeting participant to the last few minutes.
 
-**Architecture:** A pure `WakeWordDetector` (RecorderCore) scans live transcript fragments. `AssistantSession` drops the prompt states and gains two timed paths, both driven by the existing `waitThenSend` tick: a button wake that waits at most 1 s for the transcription to catch up, and a word wake that waits for 1.5 s of quiet (max 15 s). Both send `AssistantAction.wake(recentExchange:)`. The app swaps the mic button for a custom-drawn bell and adds a Preferences field.
+**Architecture:** A pure `WakeWordDetector` (RecorderCore) scans live transcript fragments. `AssistantSession` drops the prompt states and gains two timed paths, both driven by the existing `waitThenSend` tick: a button wake that waits at most 1.5 s for the transcription to catch up, and a word wake that waits for 1.5 s of quiet (max 15 s). Both send `AssistantAction.wake(recentExchange:)`. The app swaps the mic button for a custom-drawn bell and adds a Preferences field.
 
 **Tech Stack:** Swift 5.9+, SwiftUI/AppKit, Swift Testing (`@Test`), SwiftPM core + Xcode app (file-system-synchronized groups: new files in `WhiteboardRecorder/` need no pbxproj edit).
 
@@ -16,7 +16,7 @@
 - Conventional commits ending with the line `Claude-Session: https://claude.ai/code/session_01F4a7scu3UdkTHbS9Fmfux3`.
 - Never `rm -rf` globs or variables. Never open an on-screen window from a script or test.
 - Text only, no TTS, no global keyboard shortcut. Panic, Help, Analyze, Check, typed field and Stop keep their behaviour.
-- Button wake: send as soon as the transcript has a word dated at/after the click, otherwise after at most **1 s**.
+- Button wake: send as soon as the transcript has a word dated at/after the click, otherwise after at most **1.5 s** (the transcript lags speech by ~1.2 s).
 - Word wake: fires after **1.5 s** with no new word, capped at **15 s** after the hit; ignored while a request is waiting/armed/answering and for **10 s** after an answer ends.
 - Wake word setting: comma-separated, default `Claude, Clode, Klod`, empty = off, whole-word, case- and accent-insensitive; used from the next recording.
 - Recent exchange sent with a wake: the last **180 s** (`AssistantSession.analyzeWindow`).
@@ -111,12 +111,12 @@ In `PreferencesTests`: `wakeWordsDefaultAndOff` — fresh defaults → `wakeWord
 - Produces: `AssistantSession.Effect`: `send`, `waitThenSend(seconds:)`, `showMessage`; `setPromptRecording` removed.
 - Produces: `AssistantSession.State`: `idle`, `waitingForWake(tappedAt: TimeInterval, waited: TimeInterval)`, `wakeArmed(armedAt: TimeInterval, lastWord: TimeInterval, quietSince: TimeInterval)`, `answering`, `stopped`.
 - Produces: `canRequest` (idle only, unchanged); `canWake: Bool` (idle or `wakeArmed`); `canTapPrompt`, `promptWait`, `promptRetry`, `promptMaxWait`, `nothingHeard` removed.
-- Produces constants: `wakeTick = 0.25`, `wakeMaxWait = 1.0`, `wakeWordQuiet = 1.5`, `wakeWordMaxWait = 15`, `wakeWordCooldown = 10`.
+- Produces constants: `wakeTick = 0.25`, `wakeMaxWait = 1.5`, `wakeWordQuiet = 1.5`, `wakeWordMaxWait = 15`, `wakeWordCooldown = 10`.
 
 - [ ] **Step 1: Write the failing tests.** Replace every prompt test in `AssistantSessionTests` with these (fake `now` as a mutable var; `MeetingTranscript(delay: 0)`):
   - `wakeSendsOnceTranscriptCatchesUp`: words at 100–118; `wakeTapped(at: 120)` → `[.waitThenSend(seconds: 0.25)]`, state `waitingForWake`; `waitElapsed` with no new word → `[.waitThenSend(seconds: 0.25)]`; append word at 120.3, now = 121 → `waitElapsed` returns `[.send(.wake(recentExchange: <text 0…121 window>))]`, state `.answering`.
   - `wakeSendsAfterOneSecondWithoutNewWord`: four `waitElapsed` with no new word → the fourth returns `.send(.wake(...))`.
-  - `wakeWithEmptyTranscriptSaysNothingToWorkWith`: after 1 s → `[.showMessage(AssistantSession.nothingToWorkWith)]`, state `.idle`.
+  - `wakeWithEmptyTranscriptSaysNothingToWorkWith`: after 1.5 s → `[.showMessage(AssistantSession.nothingToWorkWith)]`, state `.idle`.
   - `wakeWordArmsAndFiresAfterQuiet`: idle, `wakeWordHeard` → `[.waitThenSend(seconds: 0.25)]`, state `wakeArmed`; words keep arriving (advance now 0.25 per tick, append a word each tick) → keeps ticking; stop appending → fires `.send(.wake(...))` on the first tick where `now - quietSince >= 1.5`.
   - `wakeWordFiresAtCapWhileTalking`: a new word every tick → fires when `now - armedAt >= 15`.
   - `buttonWhileArmedSendsNow`: armed, `wakeTapped(at:)` → `[.send(.wake(...))]` at once.

@@ -93,7 +93,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
         var llmStarted = false
         /// What the running claude was launched with.
         var access: ClaudeAccess = .none
-        /// A toggle asked while an answer (or a prompt) was under way.
+        /// A toggle asked while an answer (or a wake wait) was under way.
         var pendingAccess: ClaudeAccess?
         /// The next request carries the meeting's earlier exchanges.
         var replayExchanges = false
@@ -357,9 +357,12 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
             DispatchQueue.main.async {
                 guard let self, let live, self.live === live else { return }
                 live.transcript.append(delta)
+                // Always fed, so the detector's buffer stays coherent; acted on only when ready.
                 if live.wakeWord.feed(delta.text) {
                     Self.log.info("wake word heard")
-                    self.dispatch(.wakeWordHeard, label: "Wake")
+                    if live.transcriberRunning && live.llmReady {
+                        self.dispatch(.wakeWordHeard, label: "Wake")
+                    }
                 }
             }
         }
@@ -514,7 +517,6 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                     self.dispatch(.waitElapsed, label: label)
                 }
                 live.waitTask = task
-                live.tasks.append(task)
             case let .send(action):
                 live.waitTask?.cancel()
                 sent = true
@@ -688,8 +690,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     }
 
     /// Applies at once when nothing is under way, else when it ends: a
-    /// restart mid-answer would lose it, and one while a prompt is open or
-    /// waiting would send it to a claude still starting.
+    /// restart mid-answer would lose it, and one during a wake wait would
+    /// send the request to a claude still starting.
     private func requestAccess(_ next: ClaudeAccess, live: Live) {
         live.pendingAccess = next == live.access ? nil : next
         model.access = next
@@ -974,6 +976,8 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
     private func tearDown(_ live: Live) {
         live.tasks.forEach { $0.cancel() }
         live.tasks.removeAll()
+        live.waitTask?.cancel()
+        live.waitTask = nil
         live.transcriber.stop(grace: 0)
         // Kept only while its worker runs: one that never started (stopped
         // while waiting) is dropped and hides nothing.

@@ -38,8 +38,8 @@ are stuck, settle a point. Claude works out from the last minutes what is asked.
   `.prompt(spoken:)`; `AssistantSession` gets `wakeTapped(at:)` replacing the
   two-tap prompt states (`promptOpen`, `waitingForPrompt`, `setPromptRecording`).
 - **Latency:** after the click, send as soon as the transcript has a word dated
-  at/after the click time (STT caught up), otherwise after at most **1 s**
-  (replaces the fixed 1.5 s + retries up to 6 s). If the last 3 min are empty,
+  at/after the click time (STT caught up), otherwise after at most **1.5 s**
+  (the transcript emits words ~1.2 s after they are spoken; replaces the fixed 1.5 s + retries up to 6 s). If the last 3 min are empty,
   "Nothing to work with yet" as today.
 - **Prompt:** system prompt's "kinds of request" swaps Prompt for Wake: "the
   people in the meeting are addressing you; find the latest question, blocker

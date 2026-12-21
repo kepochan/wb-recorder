@@ -158,22 +158,40 @@ import Testing
         #expect(session.state == .answering)
     }
 
-    @Test func wakeSendsAfterOneSecondWithoutNewWord() {
+    @Test func wakeSendsAfterTheCapWithoutNewWord() {
         let (session, words, clock) = make()
         word(words, 100)
         clock.now = 120
         _ = session.handle(.wakeTapped(at: 120))
-        for _ in 0..<3 { #expect(session.handle(.waitElapsed) == tick) }
+        for _ in 0..<5 { #expect(session.handle(.waitElapsed) == tick) }
         let last = session.handle(.waitElapsed)
         #expect(isWakeSend(last))
         #expect(session.state == .answering)
+    }
+
+    @Test func bellCatchesLastWordsWithRealDelay() {
+        let clock = Clock()
+        let words = MeetingTranscript(delay: 1.2) { _, _ in .them }
+        let session = AssistantSession(transcript: words, now: { clock.now })
+        words.append(TranscriptDelta(audioTime: 100, text: " early"))
+        clock.now = 120
+        _ = session.handle(.wakeTapped(at: 120))
+        for _ in 0..<5 { #expect(session.handle(.waitElapsed) == tick) }
+        // Spoken at 119.9, emitted ~1.2 s later: it lands during the wait.
+        words.append(TranscriptDelta(audioTime: 121.1, text: " lastwords"))
+        clock.now = 121.5
+        let effects = session.handle(.waitElapsed)
+        #expect(isWakeSend(effects))
+        if case let .send(.wake(exchange))? = effects.first {
+            #expect(exchange.contains("lastwords"))
+        }
     }
 
     @Test func wakeWithEmptyTranscriptSaysNothingToWorkWith() {
         let (session, _, clock) = make()
         clock.now = 5
         _ = session.handle(.wakeTapped(at: 5))
-        for _ in 0..<3 { _ = session.handle(.waitElapsed) }
+        for _ in 0..<5 { _ = session.handle(.waitElapsed) }
         #expect(session.handle(.waitElapsed) == [.showMessage(AssistantSession.nothingToWorkWith)])
         #expect(session.state == .idle)
     }
@@ -251,6 +269,16 @@ import Testing
         let waiting = session.state
         #expect(session.handle(.wakeWordHeard) == [])
         #expect(session.state == waiting)
+    }
+
+    @Test func wakeWordWhileArmedIsIgnored() {
+        let (session, words, clock) = make()
+        word(words, 29)
+        clock.now = 30
+        _ = session.handle(.wakeWordHeard)
+        let armed = session.state
+        #expect(session.handle(.wakeWordHeard) == [])
+        #expect(session.state == armed)
     }
 
     @Test func wakeWordIgnoredDuringCooldown() {

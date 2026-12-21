@@ -49,7 +49,9 @@ public final class AssistantSession {
     /// How often the wake waits re-check the transcript.
     public static let wakeTick: TimeInterval = 0.25
     /// After the bell, the longest wait for the transcription to catch up.
-    public static let wakeMaxWait: TimeInterval = 1.0
+    /// `MeetingTranscript` emits words about 1.2 s (its `delay`) after they are
+    /// spoken, so a shorter cap would always drop the last words before the click.
+    public static let wakeMaxWait: TimeInterval = 1.5
     /// After the wake word, silence that means the sentence is over.
     public static let wakeWordQuiet: TimeInterval = 1.5
     /// After the wake word, the longest wait even if people keep talking.

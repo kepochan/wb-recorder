@@ -9,7 +9,7 @@ import SwiftUI
         var text: String
         /// A local message ("Nothing from the others yet"), not Claude's answer.
         let isNote: Bool
-        /// What the user said, for a Prompt: it goes into the private note.
+        /// What the user typed, for a typed request (recorded as "Prompt"): it goes into the private note.
         var spoken: String? = nil
     }
 
@@ -269,7 +269,7 @@ struct AssistantView: View {
         VStack(alignment: .leading, spacing: 10) {
             hint("Panic", "one sentence you can say right now.")
             hint("Analyze", "what the others just said, or the last few minutes.")
-            hint("Bell", "Claude reacts to the last few minutes. Saying its name does the same.")
+            hint("Bell", "Claude reacts to the last few minutes. The wake word in Preferences does the same.")
             hint("Field", "type a question; Shift-Return for a new line.")
         }
         .font(.callout)
