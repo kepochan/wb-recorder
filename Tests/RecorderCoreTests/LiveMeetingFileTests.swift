@@ -45,6 +45,19 @@ private func cleanUp(_ file: URL) {
     #expect(second.contains("c"))
 }
 
+@Test func longPassagesWrapAndKeepEarlierLines() {
+    let words = (0..<400).map { "w\($0)" }.joined(separator: " ")
+    let lines = LiveMeetingFile.wrap(words)
+    #expect(lines.count > 1)
+    #expect(lines.allSatisfy { $0.count <= LiveMeetingFile.wrapWidth })
+    #expect(lines.joined(separator: " ") == words)
+    let longer = LiveMeetingFile.wrap(words + " more words here")
+    #expect(Array(longer.prefix(lines.count - 1)) == Array(lines.dropLast()))
+    let japanese = String(repeating: "あ", count: 2000)
+    let cut = LiveMeetingFile.wrap(japanese)
+    #expect(cut.map(\.count) == [800, 800, 400])
+}
+
 @Test func assistantMarkdownListsExchanges() {
     let exchange = AssistantExchange(time: start.addingTimeInterval(120), action: "Prompt",
                                      spoken: "what should I say", answer: "Say yes.", failed: false)

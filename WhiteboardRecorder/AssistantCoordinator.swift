@@ -432,26 +432,35 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 guard let self, let live, self.live === live else { return }
                 let transcript = live.transcript.rendered()
                 let exchanges = self.exchanges.snapshot()
-                do {
-                    if transcript != live.writtenTranscript {
+                // Separate attempts: one file failing must not hold the other back.
+                if transcript != live.writtenTranscript {
+                    do {
                         try self.transcriptFile.update(LiveMeetingFile.transcriptMarkdown(
                             startedAt: live.startedAt, updatedAt: Date(), transcript: transcript))
                         // Only after a successful write: a failed one retries next tick.
                         live.writtenTranscript = transcript
+                    } catch {
+                        self.logLiveFileError(error, live: live)
                     }
-                    if exchanges != live.writtenExchanges {
+                }
+                if exchanges != live.writtenExchanges {
+                    do {
                         try self.assistantFile.update(LiveMeetingFile.assistantMarkdown(exchanges: exchanges))
                         live.writtenExchanges = exchanges
-                    }
-                } catch {
-                    if !live.liveFileErrorLogged {
-                        live.liveFileErrorLogged = true
-                        Self.liveFileLog.error("Could not write the live meeting files: \(error.localizedDescription, privacy: .public)")
+                    } catch {
+                        self.logLiveFileError(error, live: live)
                     }
                 }
                 try? await Task.sleep(nanoseconds: Self.liveFileInterval)
             }
         })
+    }
+
+    /// Once per meeting: a failing write retries every 2 s.
+    private func logLiveFileError(_ error: Error, live: Live) {
+        guard !live.liveFileErrorLogged else { return }
+        live.liveFileErrorLogged = true
+        Self.liveFileLog.error("Could not write the live meeting files: \(error.localizedDescription, privacy: .public)")
     }
 
     private func removeLiveFile() {

@@ -44,8 +44,35 @@ public final class LiveMeetingFile: @unchecked Sendable {
         let start = AssistantNote.formatter("d MMM yyyy HH:mm", timeZone).string(from: startedAt)
         let updated = AssistantNote.formatter("HH:mm:ss", timeZone).string(from: updatedAt)
         var out = "# Meeting in progress\n\nStarted \(start) · updated \(updated)\n\n## Transcript\n\n"
-        out += transcript.isEmpty ? "(nothing transcribed yet)" : transcript
+        out += transcript.isEmpty ? "(nothing transcribed yet)"
+            : transcript.split(separator: "\n", omittingEmptySubsequences: false)
+                .flatMap { wrap(String($0)) }.joined(separator: "\n")
         return out + "\n"
+    }
+
+    /// Reading tools cut very long lines, and a passage of unbroken speech can
+    /// run for thousands of characters. Wrapping greedily from the start of the
+    /// passage only ever changes its last line as words are added, so earlier
+    /// line numbers stay valid.
+    static let wrapWidth = 800
+
+    static func wrap(_ line: String) -> [String] {
+        var rest = Substring(line)
+        var out: [String] = []
+        while rest.count > wrapWidth {
+            let window = rest.prefix(wrapWidth)
+            // Break after the last space in the window; text without spaces
+            // (Japanese) is cut at the width.
+            if let space = window.lastIndex(of: " "), space > window.startIndex {
+                out.append(String(rest[..<space]))
+                rest = rest[rest.index(after: space)...]
+            } else {
+                out.append(String(window))
+                rest = rest[window.endIndex...]
+            }
+        }
+        out.append(String(rest))
+        return out
     }
 
     public static func assistantMarkdown(exchanges: [AssistantExchange], timeZone: TimeZone = .current) -> String {

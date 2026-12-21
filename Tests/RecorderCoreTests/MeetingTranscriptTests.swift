@@ -28,6 +28,23 @@ private final class Spans: @unchecked Sendable {
         #expect(abs(t.lastWordTime - 8.8) < 1e-9)
     }
 
+    /// The live file reader resumes at the last line it saw: earlier lines of
+    /// `rendered()` must never change as the meeting goes on.
+    @Test func renderedLinesOnlyGrowAtTheEnd() {
+        let t = make { _, to in to < 5 ? .them : .me }
+        var previous: [Substring] = []
+        let deltas = [d(2, " Bonjour"), d(3, " à tous"), d(8, " Salut"), d(8.5, " ça va\n"),
+                      d(13, " encore"), d(20, " après une pause")]
+        for delta in deltas {
+            t.append(delta)
+            let lines = t.rendered().split(separator: "\n", omittingEmptySubsequences: false)
+            #expect(lines.count >= previous.count)
+            #expect(Array(lines.prefix(max(0, previous.count - 1))) == Array(previous.dropLast()))
+            previous = lines
+        }
+        #expect(previous.count >= 3)
+    }
+
     @Test func earlyDeltaIsClampedAtZero() {
         let spans = Spans()
         let t = make(spans) { _, _ in .me }
