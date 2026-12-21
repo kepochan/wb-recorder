@@ -147,6 +147,20 @@ public final class Preferences {
             .filter { !$0.isEmpty }
     }
 
+    /// Words that wake Claude when spoken in the live assistant, comma-separated
+    /// as typed (spelling variants the recognition may produce). An empty
+    /// string turns the spoken wake off.
+    public var wakeWords: String {
+        get { defaults.string(forKey: "assistantWakeWords") ?? "Claude, Clode, Klod" }
+        set { defaults.set(newValue, forKey: "assistantWakeWords") }
+    }
+
+    public var wakeWordVariants: [String] {
+        wakeWords.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     /// The folder the assistant may read when Code is turned on in its
     /// window; nil until chosen. Kept as a plain path (no bookmark: the app
     /// is not sandboxed).

@@ -120,3 +120,12 @@ private func makePreferences() -> Preferences {
     preferences.codeFolder = nil
     #expect(preferences.codeFolder == nil)
 }
+
+@Test func wakeWordsDefaultAndOff() {
+    let preferences = makePreferences()
+    #expect(preferences.wakeWords == "Claude, Clode, Klod")
+    #expect(preferences.wakeWordVariants == ["Claude", "Clode", "Klod"])
+    preferences.wakeWords = ""
+    #expect(preferences.wakeWordVariants == [])
+    #expect(preferences.wakeWords == "")
+}
