@@ -748,7 +748,7 @@ final class SharedSpeakerLabeler: @unchecked Sendable {
                 next.whiteboard = false
                 model.answers.append(.init(time: Date(), action: "Whiteboard",
                                            text: "Whiteboard could not be turned on: \(error.localizedDescription)",
-                                           isNote: true))
+                                           isNote: true, isRequested: false))
             }
         }
         if !next.whiteboard { removeMCPConfig() }

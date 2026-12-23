@@ -11,6 +11,8 @@ import SwiftUI
         let isNote: Bool
         /// What the user typed, for a typed request (recorded as "Prompt"): it goes into the private note.
         var spoken: String? = nil
+        /// Follows something the user asked: the list scrolls to it when it appears.
+        var isRequested = true
     }
 
     @Published var status = ""
@@ -97,8 +99,8 @@ import SwiftUI
     }
 }
 
-/// Read at a glance on a second screen, mid-meeting: the newest answer sits
-/// just above the controls, in full contrast; older ones step back. Every
+/// Read at a glance on a second screen, mid-meeting: the newest answer starts
+/// at the top of the list, in full contrast; older ones step back. Every
 /// control lives in one dock at the bottom, so the eye and the pointer go to
 /// a single place.
 struct AssistantView: View {
@@ -220,42 +222,63 @@ struct AssistantView: View {
 
     // MARK: - Answers
 
-    private static let answersEnd = "answers-end"
+    private static let answersTopPadding: CGFloat = 14
+    /// Room under the last line, so it never sits right on the dock.
+    private static let answersBottomRoom: CGFloat = 32
 
+    /// The list moves only for a new request, which goes to the top; the
+    /// answer then streams in below it while the text being read stays still.
     private var answers: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                if model.answers.isEmpty {
-                    emptyState
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(model.answers) { answer in
-                            VStack(alignment: .leading, spacing: 0) {
-                                if answer.id != model.answers.first?.id {
-                                    Divider().padding(.vertical, 16)
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if model.answers.isEmpty {
+                        emptyState
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(model.answers) { answer in
+                                let isFirst = answer.id == model.answers.first?.id
+                                let isLatest = answer.id == model.answers.last?.id
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if !isFirst {
+                                        Divider().padding(.vertical, 16)
+                                    }
+                                    entry(answer, isLatest: isLatest)
                                 }
-                                entry(answer, isLatest: answer.id == model.answers.last?.id)
+                                // Own height only: the Copy button would
+                                // stretch into the room reserved below.
+                                .fixedSize(horizontal: false, vertical: true)
+                                // The latest fills the list, so that it can
+                                // reach the top while it is still short.
+                                .frame(minHeight: isLatest ? latestMinHeight(viewport.size.height, isFirst: isFirst) : nil,
+                                       alignment: .top)
+                                .id(answer.id)
                             }
-                            .id(answer.id)
                         }
-                        // Room under the last line, so it never sits right on
-                        // the dock; the scroll follows this, not the answer,
-                        // so the room stays visible while an answer streams.
-                        Color.clear.frame(height: 32).id(Self.answersEnd)
+                        .readableColumn()
+                        .padding(.horizontal, 14)
+                        .padding(.top, Self.answersTopPadding)
+                        .padding(.bottom, Self.answersBottomRoom)
                     }
-                    .readableColumn()
-                    .padding(.horizontal, 14)
-                    .padding(.top, 14)
                 }
-            }
-            .defaultScrollAnchor(.bottom)
-            // Newest at the bottom, followed as it streams in.
-            .onChange(of: model.answers) { _, answers in
-                guard !answers.isEmpty else { return }
-                proxy.scrollTo(Self.answersEnd, anchor: .bottom)
+                .task(id: model.answers.last?.id) {
+                    guard let latest = model.answers.last, latest.isRequested else { return }
+                    proxy.scrollTo(latest.id, anchor: .top)
+                    // The previous answer steps down a text size and reports
+                    // its new height just after: put the request back on top.
+                    for _ in 0..<3 {
+                        try? await Task.sleep(for: .milliseconds(40))
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(latest.id, anchor: .top)
+                    }
+                }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func latestMinHeight(_ viewport: CGFloat, isFirst: Bool) -> CGFloat {
+        max(viewport - Self.answersBottomRoom - (isFirst ? Self.answersTopPadding : 0), 0)
     }
 
     private func entry(_ answer: AssistantViewModel.Answer, isLatest: Bool) -> some View {
